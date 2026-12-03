@@ -4,11 +4,31 @@ import {
   Search, Bell, Plus, ChevronRight, AlertTriangle,
   TrendingUp, Boxes, ArrowUpRight, LogOut, X, Minus,
   FolderUp, Settings, Upload, Download, Trash2, Pencil,
-  ChevronDown, Tags, MapPin, RotateCcw
+  ChevronDown, Tags, MapPin, RotateCcw, Sparkles
 } from 'lucide-react'
 import './App.css'
 
 const API = `${window.location.protocol}//${window.location.hostname}:8000/api`
+const RELEASES = [
+  {
+    version: '1.0.1',
+    date: '3 декабря 2026',
+    changes: [
+      'Добавлены редактирование и удаление смен с проверкой прав сотрудника.',
+      'Администратор может назначать задачи любому активному сотруднику, включая себя.',
+      'Добавлена эта история обновлений.',
+      'Внедрены миграции базы данных Alembic и безопасное обновление сервера.',
+    ],
+  },
+  {
+    version: '1.0.0',
+    date: 'Первый выпуск',
+    changes: [
+      'Запущены задачи, склад, учёт рабочего времени, сотрудники и файловое хранилище.',
+      'Добавлены роли, персональные настройки интерфейса и уведомления.',
+    ],
+  },
+]
 
 function api(path, options = {}) {
   const token = localStorage.getItem('token')
@@ -87,6 +107,7 @@ function App() {
     ['dashboard', 'Обзор', LayoutDashboard],
     ['tasks', 'Задачи', ClipboardCheck],
     ['time', 'Учёт времени', CalendarDays],
+    ['whats-new', 'Что нового?', Sparkles],
     ['files', 'Файлы', FolderUp],
     ['settings', 'Настройки', Settings],
     ...(user.role === 'admin' ? [['team', 'Сотрудники', Users]] : []),
@@ -133,6 +154,7 @@ function App() {
         <section className="content">
           {page === 'dashboard' && <Dashboard user={user} openTasks={() => setPage('tasks')} openInventory={(filter='all')=>{setInventoryFilter(filter);setPage('inventory')}} />}
           {page === 'tasks' && <Tasks user={user} />}
+          {page === 'whats-new' && <WhatsNew />}
           {page === 'inventory' && <Inventory initialFilter={inventoryFilter} />}
           {page === 'categories' && <InventoryReference kind="categories" />}
           {page === 'locations' && <InventoryReference kind="locations" />}
@@ -189,6 +211,21 @@ function Login({ onLogin }) {
 
 function PageTitle({ eyebrow, title, action }) {
   return <div className="page-title"><div><span className="eyebrow">{eyebrow}</span><h1>{title}</h1></div>{action&&<div className="page-actions">{action}</div>}</div>
+}
+
+function WhatsNew() {
+  return <>
+    <PageTitle eyebrow="ИСТОРИЯ ВЕРСИЙ" title="Что нового?" />
+    <div className="release-list">
+      {RELEASES.map((release, index) => <article className={`release-card ${index === 0 ? 'current' : ''}`} key={release.version}>
+        <div className="release-heading">
+          <div><span className="eyebrow">{index === 0 ? 'ТЕКУЩАЯ ВЕРСИЯ' : release.date}</span><h2>Версия {release.version}</h2></div>
+          {index === 0 && <span className="release-badge">Актуально</span>}
+        </div>
+        <ul>{release.changes.map(change => <li key={change}>{change}</li>)}</ul>
+      </article>)}
+    </div>
+  </>
 }
 
 function Dashboard({ user, openTasks, openInventory }) {
@@ -266,7 +303,7 @@ function Tasks({ user }) {
     <div className="task-toolbar">
       <select value={priorityFilter} onChange={e=>setPriorityFilter(e.target.value)}><option value="all">Все приоритеты</option><option value="high">Высокий</option><option value="medium">Средний</option><option value="low">Низкий</option></select>
       <select value={dateSort} onChange={e=>setDateSort(e.target.value)}><option value="nearest">Сначала ближайший срок</option><option value="farthest">Сначала дальний срок</option></select>
-      {user.role==='admin'&&<select value={assigneeFilter} onChange={e=>setAssigneeFilter(e.target.value)}><option value="all">Все сотрудники</option>{users.filter(u=>u.role==='worker').map(u=><option key={u.id} value={u.id}>{u.name}</option>)}</select>}
+      {user.role==='admin'&&<select value={assigneeFilter} onChange={e=>setAssigneeFilter(e.target.value)}><option value="all">Все сотрудники</option>{users.filter(u=>u.active).map(u=><option key={u.id} value={u.id}>{u.name}</option>)}</select>}
     </div>
     {error&&<div className="inline-error">{error}</div>}
     <div className="task-cards">
@@ -293,7 +330,7 @@ function TaskForm({ users, onSubmit }) {
   return <form className="modal-form" onSubmit={e=>{e.preventDefault();onSubmit({...form,assignee_id:form.assignee_id?Number(form.assignee_id):null})}}>
     <label>Название<input required value={form.title} onChange={e=>setForm({...form,title:e.target.value})}/></label>
     <label>Описание<textarea value={form.description} onChange={e=>setForm({...form,description:e.target.value})}/></label>
-    <div className="form-row"><label>Исполнитель<select value={form.assignee_id} onChange={e=>setForm({...form,assignee_id:e.target.value})}><option value="">Не назначен</option>{users.filter(u=>u.role==='worker'&&u.active).map(u=><option key={u.id} value={u.id}>{u.name}</option>)}</select></label><label>Приоритет<select value={form.priority} onChange={e=>setForm({...form,priority:e.target.value})}><option value="low">Низкий</option><option value="medium">Средний</option><option value="high">Высокий</option></select></label></div>
+    <div className="form-row"><label>Исполнитель<select value={form.assignee_id} onChange={e=>setForm({...form,assignee_id:e.target.value})}><option value="">Не назначен</option>{users.filter(u=>u.active).map(u=><option key={u.id} value={u.id}>{u.name}{u.role==='admin'?' · администратор':''}</option>)}</select></label><label>Приоритет<select value={form.priority} onChange={e=>setForm({...form,priority:e.target.value})}><option value="low">Низкий</option><option value="medium">Средний</option><option value="high">Высокий</option></select></label></div>
     <label>Срок<input type="date" value={form.due_date} onChange={e=>setForm({...form,due_date:e.target.value})}/></label>
     <button className="primary wide">Создать задачу</button>
   </form>
@@ -619,6 +656,7 @@ function TimeBoard({ user }) {
   const [selectedUser,setSelectedUser]=useState('')
   const [form,setForm]=useState({date:today,start_time:'09:00',end_time:'18:00',note:''})
   const [modal,setModal]=useState(false)
+  const [editing,setEditing]=useState(null)
 
   async function load() {
     const params = new URLSearchParams()
@@ -630,26 +668,43 @@ function TimeBoard({ user }) {
   useEffect(()=>{ load(); if(user.role==='admin') api('/users').then(setUsers) },[])
   async function submit(e) {
     e.preventDefault()
-    await api('/time',{method:'POST',body:JSON.stringify(form)})
+    const data={...form,user_id:form.user_id?Number(form.user_id):null}
+    await api(editing?`/time/${editing.id}`:'/time',{method:editing?'PUT':'POST',body:JSON.stringify(data)})
+    setEditing(null)
     setModal(false)
-    load()
+    await load()
+  }
+  function addShift() {
+    setEditing(null)
+    setForm({date:today,start_time:'09:00',end_time:'18:00',note:''})
+    setModal(true)
+  }
+  function editShift(entry) {
+    setEditing(entry)
+    setForm({date:entry.date,start_time:entry.start_time,end_time:entry.end_time,note:entry.note||'',user_id:String(entry.user_id)})
+    setModal(true)
+  }
+  async function deleteShift(entry) {
+    if(!confirm(`Удалить смену ${entry.date}, ${entry.start_time}–${entry.end_time}?`))return
+    await api(`/time/${entry.id}`,{method:'DELETE'})
+    await load()
   }
   const total = entries.reduce((sum,e)=>sum+minutes(e),0)
   const byDay = useMemo(()=>Object.fromEntries(entries.map(e=>[e.date,(Object.fromEntries(entries.filter(x=>x.date===e.date).map(x=>[x.id,x]))) ])),[entries])
 
   return <>
-    <PageTitle eyebrow="РАБОЧЕЕ ВРЕМЯ" title="Календарь" action={<button className="primary" onClick={()=>setModal(true)}><Plus size={18}/>Добавить смену</button>}/>
+    <PageTitle eyebrow="РАБОЧЕЕ ВРЕМЯ" title="Календарь" action={<button className="primary" onClick={addShift}><Plus size={18}/>Добавить смену</button>}/>
     <div className="time-layout">
       <div className="panel calendar-panel">
         <div className="panel-head"><div><span className="eyebrow">ПЕРИОД</span><h3>Записи смен</h3></div></div>
         <div className="time-filters">
           <label>С<input type="date" value={start} onChange={e=>setStart(e.target.value)}/></label>
           <label>По<input type="date" value={end} onChange={e=>setEnd(e.target.value)}/></label>
-          {user.role==='admin'&&<label>Сотрудник<select value={selectedUser} onChange={e=>setSelectedUser(e.target.value)}><option value="">Все сотрудники</option>{users.filter(u=>u.role==='worker').map(u=><option key={u.id} value={u.id}>{u.name}</option>)}</select></label>}
+          {user.role==='admin'&&<label>Сотрудник<select value={selectedUser} onChange={e=>setSelectedUser(e.target.value)}><option value="">Все сотрудники</option>{users.filter(u=>u.active).map(u=><option key={u.id} value={u.id}>{u.name}</option>)}</select></label>}
           <button className="secondary" onClick={load}>Применить</button>
         </div>
         <div className="entries">
-          {entries.map(e=><div className="entry" key={e.id}><div className="date-badge"><b>{new Date(e.date+'T12:00').toLocaleDateString('ru-RU',{day:'2-digit'})}</b><span>{new Date(e.date+'T12:00').toLocaleDateString('ru-RU',{month:'short'}).replace('.','')}</span></div><div className="entry-main"><strong>{e.start_time} — {e.end_time}</strong><span>{e.user_name}{e.note?' · '+e.note:''}</span></div><b className="entry-hours">{formatHours(minutes(e))}</b>{user.role==='admin'&&<button className="icon-button" onClick={async()=>{await api(`/time/${e.id}`,{method:'DELETE'});load()}}><X size={16}/></button>}</div>)}
+          {entries.map(e=><div className="entry" key={e.id}><div className="date-badge"><b>{new Date(e.date+'T12:00').toLocaleDateString('ru-RU',{day:'2-digit'})}</b><span>{new Date(e.date+'T12:00').toLocaleDateString('ru-RU',{month:'short'}).replace('.','')}</span></div><div className="entry-main"><strong>{e.start_time} — {e.end_time}</strong><span>{e.user_name}{e.note?' · '+e.note:''}</span></div><b className="entry-hours">{formatHours(minutes(e))}</b><div className="entry-actions"><button className="icon-button" title="Редактировать смену" onClick={()=>editShift(e)}><Pencil size={15}/></button><button className="icon-button danger-icon" title="Удалить смену" onClick={()=>deleteShift(e)}><Trash2 size={15}/></button></div></div>)}
           {!entries.length&&<Empty text="За выбранный период записей нет"/>}
         </div>
       </div>
@@ -663,12 +718,12 @@ function TimeBoard({ user }) {
         </div>
       </aside>
     </div>
-    {modal&&<Modal title="Добавить смену" onClose={()=>setModal(false)}><form className="modal-form" onSubmit={submit}>
-      {user.role==='admin'&&<label>Сотрудник<select value={form.user_id||''} onChange={e=>setForm({...form,user_id:Number(e.target.value)||null})}><option value="">Мне</option>{users.filter(u=>u.role==='worker').map(u=><option key={u.id} value={u.id}>{u.name}</option>)}</select></label>}
+    {modal&&<Modal title={editing?"Редактировать смену":"Добавить смену"} onClose={()=>{setModal(false);setEditing(null)}}><form className="modal-form" onSubmit={submit}>
+      {user.role==='admin'&&<label>Сотрудник<select value={form.user_id||''} onChange={e=>setForm({...form,user_id:e.target.value})}><option value="">Мне</option>{users.filter(u=>u.active).map(u=><option key={u.id} value={u.id}>{u.name}{u.role==='admin'?' · администратор':''}</option>)}</select></label>}
       <label>Дата<input type="date" required value={form.date} onChange={e=>setForm({...form,date:e.target.value})}/></label>
       <div className="form-row"><label>Приход<input type="time" required value={form.start_time} onChange={e=>setForm({...form,start_time:e.target.value})}/></label><label>Уход<input type="time" required value={form.end_time} onChange={e=>setForm({...form,end_time:e.target.value})}/></label></div>
       <label>Заметка<input value={form.note} onChange={e=>setForm({...form,note:e.target.value})}/></label>
-      <button className="primary wide">Сохранить смену</button>
+      <button className="primary wide">{editing?"Сохранить изменения":"Сохранить смену"}</button>
     </form></Modal>}
   </>
 }

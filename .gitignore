@@ -8,7 +8,9 @@ env/
 # База данных SQLite
 *.db
 *.db.backup
+*.db.backup.*
 *.sqlite3
+backups/
 
 # Пользовательские файлы (загрузки)
 storage/

@@ -12,13 +12,13 @@ from fastapi.responses import FileResponse
 from jose import JWTError, jwt
 from pydantic import BaseModel
 
-DB_PATH = os.path.join(os.path.dirname(__file__), "workspace.db")
+DB_PATH = os.environ.get("WORKSPACE_DB_PATH", os.path.join(os.path.dirname(__file__), "workspace.db"))
 STORAGE_ROOT = Path(__file__).resolve().parent / "storage"
 STORAGE_ROOT.mkdir(parents=True, exist_ok=True)
 SECRET = "change-this-secret-before-production"
 ALGORITHM = "HS256"
 
-app = FastAPI(title="Workspace Control v1.0")
+app = FastAPI(title="Workspace Control v1.0.1")
 app.add_middleware(
     CORSMiddleware,
     allow_origin_regex=r"https?://(localhost|127\.0\.0\.1|([0-9]{1,3}\.){3}[0-9]{1,3})(:[0-9]+)?",
@@ -33,132 +33,6 @@ def db():
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     return conn
-
-
-def init_db():
-    conn = db()
-    conn.executescript("""
-    CREATE TABLE IF NOT EXISTS users (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        name TEXT NOT NULL,
-        email TEXT UNIQUE NOT NULL,
-        password_hash TEXT NOT NULL,
-        role TEXT NOT NULL DEFAULT 'worker',
-        active INTEGER NOT NULL DEFAULT 1,
-        created_at TEXT NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS tasks (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        title TEXT NOT NULL,
-        description TEXT,
-        assignee_id INTEGER,
-        status TEXT NOT NULL DEFAULT 'todo',
-        priority TEXT NOT NULL DEFAULT 'medium',
-        due_date TEXT,
-        progress INTEGER NOT NULL DEFAULT 0,
-        note TEXT,
-        created_at TEXT NOT NULL,
-        FOREIGN KEY(assignee_id) REFERENCES users(id)
-    );
-    CREATE TABLE IF NOT EXISTS inventory (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        name TEXT NOT NULL,
-        category TEXT NOT NULL,
-        sku TEXT UNIQUE,
-        quantity INTEGER NOT NULL DEFAULT 0,
-        location TEXT,
-        unit TEXT NOT NULL DEFAULT 'шт.',
-        updated_at TEXT NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS time_entries (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        user_id INTEGER NOT NULL,
-        date TEXT NOT NULL,
-        start_time TEXT NOT NULL,
-        end_time TEXT NOT NULL,
-        note TEXT,
-        created_at TEXT NOT NULL,
-        FOREIGN KEY(user_id) REFERENCES users(id)
-    );
-    CREATE TABLE IF NOT EXISTS inventory_categories (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        name TEXT UNIQUE NOT NULL,
-        created_at TEXT NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS inventory_locations (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        name TEXT UNIQUE NOT NULL,
-        created_at TEXT NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS notifications (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        user_id INTEGER NOT NULL,
-        title TEXT NOT NULL,
-        message TEXT,
-        read INTEGER NOT NULL DEFAULT 0,
-        created_at TEXT NOT NULL,
-        FOREIGN KEY(user_id) REFERENCES users(id)
-    );
-    CREATE TABLE IF NOT EXISTS user_preferences (
-        user_id INTEGER PRIMARY KEY,
-        theme TEXT NOT NULL DEFAULT 'violet',
-        density TEXT NOT NULL DEFAULT 'comfortable',
-        font_scale INTEGER NOT NULL DEFAULT 100,
-        accent TEXT NOT NULL DEFAULT 'violet',
-        updated_at TEXT NOT NULL,
-        FOREIGN KEY(user_id) REFERENCES users(id)
-    );
-    CREATE TABLE IF NOT EXISTS user_files (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        user_id INTEGER NOT NULL,
-        name TEXT NOT NULL,
-        original_name TEXT NOT NULL,
-        size INTEGER NOT NULL,
-        mime_type TEXT,
-        folder_id INTEGER,
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL,
-        FOREIGN KEY(user_id) REFERENCES users(id)
-    );
-    CREATE TABLE IF NOT EXISTS file_folders (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        user_id INTEGER NOT NULL,
-        name TEXT NOT NULL,
-        parent_id INTEGER,
-        created_at TEXT NOT NULL,
-        FOREIGN KEY(user_id) REFERENCES users(id)
-    );
-    """)
-    for column, definition in (
-        ("username", "TEXT"),
-        ("email", "TEXT"),
-    ):
-        try:
-            conn.execute(f"ALTER TABLE users ADD COLUMN {column} {definition}")
-        except sqlite3.OperationalError:
-            pass
-    conn.execute("UPDATE users SET username='admin' WHERE username IS NULL AND email='admin@workspace.local'")
-    conn.execute("UPDATE users SET username='anna' WHERE username IS NULL AND email='anna@workspace.local'")
-    conn.execute("UPDATE users SET username='max' WHERE username IS NULL AND email='max@workspace.local'")
-    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users(lower(username))")
-    for table, column, definition in (
-        ("notifications", "target_type", "TEXT"),
-        ("notifications", "target_id", "INTEGER"),
-        ("user_files", "folder_id", "INTEGER"),
-    ):
-        try:
-            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
-        except sqlite3.OperationalError:
-            pass
-    count = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
-    if count == 0:
-        now = datetime.now().isoformat()
-        conn.execute("INSERT INTO users(name,username,email,password_hash,role,created_at) VALUES(?,?,?,?,?,?)",
-                     ("Максим", "maxim", "maxim@workspace.local", password_hash("123"), "admin", now))
-    for location in conn.execute("SELECT DISTINCT location FROM inventory WHERE location IS NOT NULL AND trim(location)!=''").fetchall():
-        conn.execute("INSERT OR IGNORE INTO inventory_locations(name,created_at) VALUES(?,?)", (location["location"], datetime.now().isoformat()))
-    conn.commit()
-    conn.close()
 
 
 def password_hash(password: str) -> str:
@@ -245,6 +119,14 @@ class TimeEntryCreate(BaseModel):
     user_id: Optional[int] = None
 
 
+class TimeEntryUpdate(BaseModel):
+    date: str
+    start_time: str
+    end_time: str
+    note: Optional[str] = ""
+    user_id: Optional[int] = None
+
+
 class CategoryCreate(BaseModel):
     name: str
 
@@ -268,11 +150,6 @@ class LocationCreate(BaseModel):
 class AccountUpdate(BaseModel):
     username: Optional[str] = None
     password: Optional[str] = None
-
-
-@app.on_event("startup")
-def startup():
-    init_db()
 
 
 @app.post("/api/login")
@@ -437,8 +314,8 @@ def get_tasks(user=Depends(current_user)):
 @app.post("/api/tasks")
 def create_task(data: TaskCreate, user=Depends(require_admin)):
     conn = db()
-    if data.assignee_id:
-        assignee = conn.execute("SELECT id FROM users WHERE id=? AND active=1 AND role='worker'",
+    if data.assignee_id is not None:
+        assignee = conn.execute("SELECT id FROM users WHERE id=? AND active=1",
                                 (data.assignee_id,)).fetchone()
         if not assignee:
             conn.close()
@@ -471,8 +348,8 @@ def update_task(task_id: int, data: dict, user=Depends(current_user)):
     if user["role"] != "admin" and row["assignee_id"] != user["id"]:
         conn.close()
         raise HTTPException(403, "Можно изменять только свои задачи")
-    if user["role"] == "admin" and fields.get("assignee_id"):
-        assignee = conn.execute("SELECT id FROM users WHERE id=? AND active=1 AND role='worker'",
+    if user["role"] == "admin" and fields.get("assignee_id") is not None:
+        assignee = conn.execute("SELECT id FROM users WHERE id=? AND active=1",
                                 (fields["assignee_id"],)).fetchone()
         if not assignee:
             conn.close()
@@ -574,6 +451,9 @@ def add_time(data: TimeEntryCreate, user=Depends(current_user)):
         raise HTTPException(400, "Время ухода должно быть позже времени прихода")
     uid = data.user_id if user["role"] == "admin" and data.user_id else user["id"]
     conn = db()
+    if uid != user["id"] and not conn.execute("SELECT id FROM users WHERE id=? AND active=1", (uid,)).fetchone():
+        conn.close()
+        raise HTTPException(400, "Сотрудник не найден или отключён")
     cur = conn.execute("""INSERT INTO time_entries(user_id,date,start_time,end_time,note,created_at)
                           VALUES(?,?,?,?,?,?)""",
                        (uid, data.date, data.start_time, data.end_time, data.note, datetime.now().isoformat()))
@@ -583,9 +463,40 @@ def add_time(data: TimeEntryCreate, user=Depends(current_user)):
     return {"id": tid}
 
 
-@app.delete("/api/time/{entry_id}")
-def delete_time(entry_id: int, user=Depends(require_admin)):
+@app.put("/api/time/{entry_id}")
+def update_time(entry_id: int, data: TimeEntryUpdate, user=Depends(current_user)):
+    if data.end_time <= data.start_time:
+        raise HTTPException(400, "Время ухода должно быть позже времени прихода")
     conn = db()
+    entry = conn.execute("SELECT user_id FROM time_entries WHERE id=?", (entry_id,)).fetchone()
+    if not entry:
+        conn.close()
+        raise HTTPException(404, "Смена не найдена")
+    if user["role"] != "admin" and entry["user_id"] != user["id"]:
+        conn.close()
+        raise HTTPException(403, "Можно изменять только свои смены")
+    uid = data.user_id if user["role"] == "admin" and data.user_id else entry["user_id"]
+    if uid != entry["user_id"] and not conn.execute("SELECT id FROM users WHERE id=? AND active=1", (uid,)).fetchone():
+        conn.close()
+        raise HTTPException(400, "Сотрудник не найден или отключён")
+    conn.execute("""UPDATE time_entries SET user_id=?,date=?,start_time=?,end_time=?,note=?
+                    WHERE id=?""",
+                 (uid, data.date, data.start_time, data.end_time, data.note, entry_id))
+    conn.commit()
+    conn.close()
+    return {"ok": True}
+
+
+@app.delete("/api/time/{entry_id}")
+def delete_time(entry_id: int, user=Depends(current_user)):
+    conn = db()
+    entry = conn.execute("SELECT user_id FROM time_entries WHERE id=?", (entry_id,)).fetchone()
+    if not entry:
+        conn.close()
+        raise HTTPException(404, "Смена не найдена")
+    if user["role"] != "admin" and entry["user_id"] != user["id"]:
+        conn.close()
+        raise HTTPException(403, "Можно удалять только свои смены")
     conn.execute("DELETE FROM time_entries WHERE id=?", (entry_id,))
     conn.commit()
     conn.close()

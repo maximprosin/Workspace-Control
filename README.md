@@ -1,8 +1,8 @@
-# Workspace Control v1.0 — установка и эксплуатация
+# Workspace Control v1.0.1 — установка и эксплуатация
 
 ## Назначение
 
-Workspace Control v1.0 — локальная система управления складом, задачами, рабочим временем, сотрудниками и общими файлами. Версия рассчитана на работу внутри одной локальной сети. Сервером может быть Mini PC с Linux; перенос на другое оборудование не требует изменения логики базы данных.
+Workspace Control v1.0.1 — локальная система управления складом, задачами, рабочим временем, сотрудниками и общими файлами. Версия рассчитана на работу внутри одной локальной сети. Сервером может быть Mini PC с Linux; перенос на другое оборудование не требует изменения логики базы данных.
 
 ## Учётная запись администратора
 
@@ -19,6 +19,10 @@ Workspace Control v1.0 — локальная система управлени�
 ```text
 workspace-control/
 ├── backend.py              # FastAPI API, авторизация, SQLite и файлы
+├── alembic.ini             # Конфигурация миграций
+├── migrations/             # Версии схемы БД Alembic
+├── requirements.txt        # Python-зависимости API
+├── update.sh               # Безопасное обновление на Ubuntu
 ├── workspace.db            # Локальная база SQLite
 ├── storage/                # Загружаемые пользователями файлы
 │   └── <user_id>/          # Изолированная папка пользователя
@@ -47,7 +51,7 @@ workspace-control/
 
 Файлы не хранятся в базе SQLite целиком — в базе находится информация о них, а содержимое лежит в `storage/<user_id>/`.
 
-## Возможности версии 1.0
+## Возможности версии 1.0.1
 
 - Авторизация по логину и паролю.
 - Роли администратора и сотрудника.
@@ -63,6 +67,10 @@ workspace-control/
 - Редактирование и удаление своего файла владельцем.
 - Полное управление сотрудниками: создание, просмотр, изменение данных и роли, отключение и восстановление доступа.
 - Отключение учётной записи сохраняет историю задач и рабочего времени.
+- Редактирование и удаление смен с проверкой владельца записи.
+- Назначение задач любому активному сотруднику, включая администратора.
+- История изменений доступна в разделе «Что нового?».
+- Схема SQLite управляется Alembic; обновление с GitHub выполняется скриптом `update.sh`.
 
 ## Требования
 
@@ -89,10 +97,10 @@ sudo apt upgrade -y
 sudo apt install -y curl git build-essential python3 python3-venv python3-pip nginx
 ```
 
-Установить Node.js 20 или новее:
+Установить Node.js 22 или новее:
 
 ```bash
-curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
+curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
 sudo apt install -y nodejs
 node --version
 npm --version
@@ -113,11 +121,11 @@ su - workspace
 
 ### 3. Скопировать проект
 
-Скопируйте папку `workspace-control` на сервер любым удобным способом или выполните её перенос через USB:
+Склонируйте репозиторий:
 
 ```bash
 mkdir -p ~/apps
-cp -r /media/*/workspace-control ~/apps/
+git clone https://github.com/maximprosin/Workspace-Control.git ~/apps/workspace-control
 cd ~/apps/workspace-control
 ```
 
@@ -126,12 +134,15 @@ cd ~/apps/workspace-control
 ```bash
 python3 -m venv .venv
 .venv/bin/pip install --upgrade pip
-.venv/bin/pip install fastapi 'uvicorn[standard]' python-multipart python-jose
+.venv/bin/pip install -r requirements.txt
+.venv/bin/alembic upgrade head
 cd frontend
-npm install
+npm ci
 npm run build
 cd ..
 ```
+
+Alembic создаёт структуру новой БД и первого администратора `maxim` / `123`. Если переносится существующая рабочая БД, сначала скопируйте вместе с проектом `workspace.db` и папку `storage`; **не запускайте миграцию вручную** — `update.sh` сделает резервную копию, проверит схему и зарегистрирует её как baseline без очистки данных.
 
 После сборки интерфейс находится в `frontend/dist`.
 
@@ -183,7 +194,7 @@ RestartSec=3
 WantedBy=multi-user.target
 ```
 
-Создать сервис frontend через dev-сервер для бета-теста:
+Создать сервис frontend через dev-сервер для локальной проверки:
 
 ```bash
 sudo nano /etc/systemd/system/workspace-web.service
@@ -217,9 +228,38 @@ sudo systemctl enable --now workspace-web
 sudo systemctl status workspace-api workspace-web --no-pager
 ```
 
+### Обновление установленного сервера
+
+Скрипт `update.sh` обновляет текущую ветку только fast-forward-переходом и откажется работать при локальных изменениях. Он устанавливает зависимости из `requirements.txt`, выполняет `npm ci` и production-сборку, сохраняет SQLite-копию, применяет Alembic-миграции и перезапускает `workspace-api` и `workspace-web`. Если в существующей базе ещё нет `alembic_version`, скрипт проверит наличие полной схемы v1.0, затем отметит её как baseline; данные при этом не удаляются и таблицы повторно не создаются. При неизвестной или неполной схеме обновление остановится до миграции.
+
+Дайте пользователю `workspace` право только перезапускать эти два сервиса без пароля:
+
+```bash
+sudo visudo -f /etc/sudoers.d/workspace-control-updater
+```
+
+Добавьте строку и проверьте файл:
+
+```text
+workspace ALL=(root) NOPASSWD: /usr/bin/systemctl restart workspace-api.service workspace-web.service
+```
+
+```bash
+sudo visudo -c
+```
+
+Затем под пользователем `workspace` запускайте:
+
+```bash
+cd ~/apps/workspace-control
+./update.sh
+```
+
+Скрипт не выполняет `git reset`, не перезаписывает локальные изменения и не чистит `storage/`. Резервные копии базы создаются рядом с `workspace.db` как `workspace.db.backup.<дата-время>`; храните дополнительные копии отдельно от Mini PC.
+
 ## Рекомендуемый production-запуск через Nginx
 
-Для стабильной первой бета-версии можно публиковать собранный интерфейс через Nginx на порту 80.
+Для production можно публиковать собранный интерфейс через Nginx на порту 80.
 
 Сборка уже выполнялась в `frontend/dist`. Настроить прокси:
 
@@ -270,7 +310,7 @@ sudo systemctl restart nginx
 const API = '/api'
 ```
 
-или настроить reverse proxy. Для текущей бета-версии dev-режим на 5173 уже включает прямое обращение к порту 8000.
+или настроить reverse proxy. В dev-режиме на 5173 frontend обращается к API на порту 8000.
 
 ## Доступ всем устройствам в локальной сети
 
@@ -375,7 +415,7 @@ cd ~/apps/workspace-control/frontend
 npm run build
 ```
 
-## Ограничения бета-версии
+## Эксплуатационные замечания
 
 - Пароль и JWT-секрет требуют обязательной замены перед эксплуатацией.
 - SQLite подходит для локального офиса и небольшого количества одновременных сотрудников.
