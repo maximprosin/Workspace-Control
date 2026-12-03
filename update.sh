@@ -126,11 +126,10 @@ echo "Applying database migrations..."
 WORKSPACE_DB_PATH="$DB_PATH" .venv/bin/alembic upgrade head
 
 if [[ "${EUID}" -eq 0 ]]; then
-  systemctl restart workspace-api.service workspace-web.service
+  systemctl restart workspace-api.service
 else
-  sudo -n systemctl restart workspace-api.service workspace-web.service
+  sudo -n systemctl restart workspace-api.service
 fi
 systemctl is-active --quiet workspace-api.service
-systemctl is-active --quiet workspace-web.service
 
 echo "Workspace Control update completed on branch $BRANCH."
