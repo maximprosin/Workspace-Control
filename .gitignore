@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+
+# База данных SQLite
+*.db
+*.db.backup
+*.sqlite3
+
+# Пользовательские файлы (загрузки)
+storage/
+storage/*
+
+# Node.js / React
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+npm-debug.log*
+
+# Окружение и конфиги IDE
+.env
+.idea/
+.vscode/
+*.swp

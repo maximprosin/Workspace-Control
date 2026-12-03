@@ -1,0 +1,684 @@
+import { useEffect, useMemo, useState } from 'react'
+import {
+  LayoutDashboard, ClipboardCheck, Package, Users, CalendarDays,
+  Search, Bell, Plus, ChevronRight, AlertTriangle,
+  TrendingUp, Boxes, ArrowUpRight, LogOut, X, Minus,
+  FolderUp, Settings, Upload, Download, Trash2, Pencil,
+  ChevronDown, Tags, MapPin, RotateCcw
+} from 'lucide-react'
+import './App.css'
+
+const API = `${window.location.protocol}//${window.location.hostname}:8000/api`
+
+function api(path, options = {}) {
+  const token = localStorage.getItem('token')
+  return fetch(API + path, {
+    ...options,
+    headers: {'Content-Type': 'application/json', ...(token ? {Authorization: `Bearer ${token}`} : {}), ...options.headers},
+  }).then(async r => {
+    const data = await r.json().catch(() => ({}))
+    if (!r.ok) throw new Error(data.detail || 'Ошибка запроса')
+    return data
+  })
+}
+
+function App() {
+  const [user, setUser] = useState(() => JSON.parse(localStorage.getItem('user') || 'null'))
+  const [page, setPage] = useState('dashboard')
+  const [mobileMenu, setMobileMenu] = useState(false)
+  const [prefs, setPrefs] = useState({theme:'violet',density:'comfortable',font_scale:100,accent:'violet'})
+  const [notifications, setNotifications] = useState({items:[],unread:0})
+  const [notificationsOpen,setNotificationsOpen]=useState(false)
+  const [inventoryFilter,setInventoryFilter]=useState('all')
+  const [inventoryExpanded,setInventoryExpanded]=useState(['inventory','categories','locations'].includes(page))
+
+  useEffect(() => {
+    if (!user) return
+    api('/preferences').then(setPrefs).catch(()=>{})
+    api('/notifications').then(setNotifications).catch(()=>{})
+  }, [user])
+
+  useEffect(() => {
+    if (!user) {
+      document.documentElement.dataset.theme = 'violet'
+      document.documentElement.dataset.accent = 'violet'
+      document.documentElement.style.fontSize = ''
+      document.documentElement.style.setProperty('--font-scale','1')
+      document.documentElement.dataset.density = 'comfortable'
+      return
+    }
+    document.documentElement.dataset.theme = prefs.theme
+    document.documentElement.dataset.accent = prefs.accent
+    document.documentElement.style.fontSize = `${prefs.font_scale}%`
+    document.documentElement.style.setProperty('--font-scale',String(prefs.font_scale/100))
+    document.documentElement.dataset.density = prefs.density
+  }, [prefs,user])
+
+  async function toggleNotifications() {
+    setNotificationsOpen(v => !v)
+    if (notifications.unread) {
+      await api('/notifications/read', {method:'POST'})
+      setNotifications(v => ({...v, unread:0, items:v.items.map(i => ({...i, read:1}))}))
+    }
+  }
+
+  async function readAllNotifications() {
+    await api('/notifications/read', {method:'POST'})
+    setNotifications(v=>({...v, unread:0, items:v.items.map(i=>({...i,read:1}))}))
+  }
+
+  async function removeNotification(id) {
+    await api('/notifications/'+id,{method:'DELETE'})
+    setNotifications(v=>({...v, unread:v.items.find(i=>i.id===id&&!i.read)?Math.max(0,v.unread-1):v.unread, items:v.items.filter(i=>i.id!==id)}))
+  }
+
+  function logout() {
+    localStorage.removeItem('token')
+    localStorage.removeItem('user')
+    setUser(null)
+    setNotifications({items:[],unread:0})
+    setNotificationsOpen(false)
+    setPrefs({theme:'violet',density:'comfortable',font_scale:100,accent:'violet'})
+  }
+
+  if (!user) return <Login onLogin={(u) => setUser(u)} />
+
+  const nav = [
+    ['dashboard', 'Обзор', LayoutDashboard],
+    ['tasks', 'Задачи', ClipboardCheck],
+    ['time', 'Учёт времени', CalendarDays],
+    ['files', 'Файлы', FolderUp],
+    ['settings', 'Настройки', Settings],
+    ...(user.role === 'admin' ? [['team', 'Сотрудники', Users]] : []),
+  ]
+
+  return (
+    <div className="app-shell">
+      <aside className={`sidebar ${mobileMenu ? 'open' : ''}`}>
+        <button className="brand" onClick={() => setPage('dashboard')}>
+          <span className="brand-mark"><Boxes size={20} /></span>
+          <span>Workspace</span>
+        </button>
+        <nav>
+          {nav.map(([id, label, Icon]) => (
+          <button key={id} className={page === id ? 'active' : ''} onClick={() => { setPage(id); setMobileMenu(false) }}>
+            <Icon size={19} /><span>{label}</span>
+          </button>
+          ))}
+          <button className={`nav-parent ${['inventory','categories','locations'].includes(page)?'active':''}`} aria-expanded={inventoryExpanded} onClick={()=>{setInventoryExpanded(v=>!v);setPage('inventory')}}>
+          <Package size={19}/><span>Склад</span>{inventoryExpanded?<ChevronDown size={16}/>:<ChevronRight size={16}/>}
+          </button>
+          {inventoryExpanded&&<div className="nav-submenu">
+          {[['inventory','Предметы',Package],['categories','Категории',Tags],['locations','Места хранения',MapPin]].map(([id,label,Icon])=><button key={id} className={page===id?'active':''} onClick={()=>{setPage(id);setMobileMenu(false)}}><Icon size={16}/><span>{label}</span></button>)}
+          </div>}
+        </nav>
+        <div className="sidebar-foot">
+          <div className="mini-profile">
+            <div className="avatar">{user.name.split(' ').map(n => n[0]).slice(0, 2).join('')}</div>
+            <div><strong>{user.name}</strong><span>{user.role === 'admin' ? 'Администратор' : 'Сотрудник'}</span></div>
+          </div>
+          <button className="icon-button" title="Выйти" onClick={logout}><LogOut size={18}/></button>
+        </div>
+      </aside>
+      {mobileMenu && <div className="overlay" onClick={() => setMobileMenu(false)} />}
+      <main>
+        <header className="topbar">
+          <button className="menu-button" onClick={() => setMobileMenu(true)}>☰</button>
+          <div className="search"><Search size={17}/><input placeholder="Поиск по системе…" /></div>
+          <div className="notification-wrap">
+            <button className="icon-button" onClick={toggleNotifications}><Bell size={19}/>{notifications.unread>0&&<span className="notification-dot">{notifications.unread}</span>}</button>
+            {notificationsOpen&&<div className="notification-menu"><div className="notification-head"><b>Уведомления</b><button className="text-button" onClick={readAllNotifications}>Прочитать все</button></div>{notifications.items.length?notifications.items.map(n=><div className={`notification-item ${n.read?'read':''}`} key={n.id} onClick={()=>removeNotification(n.id)} onContextMenu={e=>{e.preventDefault();if(n.target_type==='task')setPage('tasks');if(n.target_type==='file')setPage('files');if(n.target_type==='inventory')setPage('inventory');setNotificationsOpen(false)}}><b>{n.title}</b><span>{n.message}</span></div>):<Empty text="Уведомлений пока нет"/>}</div>}
+          </div>
+        </header>
+        <section className="content">
+          {page === 'dashboard' && <Dashboard user={user} openTasks={() => setPage('tasks')} openInventory={(filter='all')=>{setInventoryFilter(filter);setPage('inventory')}} />}
+          {page === 'tasks' && <Tasks user={user} />}
+          {page === 'inventory' && <Inventory initialFilter={inventoryFilter} />}
+          {page === 'categories' && <InventoryReference kind="categories" />}
+          {page === 'locations' && <InventoryReference kind="locations" />}
+          {page === 'time' && <TimeBoard user={user} />}
+          {page === 'files' && <Files user={user} />}
+          {page === 'settings' && <SettingsPage user={user} setUser={setUser} prefs={prefs} setPrefs={setPrefs} />}
+          {page === 'team' && <Team currentUser={user} />}
+        </section>
+      </main>
+    </div>
+  )
+}
+
+function Login({ onLogin }) {
+  const [username, setUsername] = useState('')
+  const [password, setPassword] = useState('')
+  const [error, setError] = useState('')
+  const [loading, setLoading] = useState(false)
+
+  async function submit(e) {
+    e.preventDefault()
+    setLoading(true); setError('')
+    try {
+      const data = await api('/login', {method: 'POST', body: JSON.stringify({username, password})})
+      localStorage.setItem('token', data.token)
+      localStorage.setItem('user', JSON.stringify(data.user))
+      onLogin(data.user)
+    } catch (e) { setError(e.message) }
+    finally { setLoading(false) }
+  }
+
+  return (
+    <div className="login-page">
+      <div className="login-visual">
+        <div className="login-brand"><span className="brand-mark"><Boxes size={21}/></span><b>Workspace</b></div>
+        <div className="visual-copy">
+          <span>CONTROL CENTER</span>
+          <h1>Всё важное<br/>в одном месте.</h1>
+          <p>Задачи, склад и рабочее время — понятно, быстро и без лишнего шума.</p>
+        </div>
+        <div className="visual-grid"/>
+      </div>
+      <form className="login-card" onSubmit={submit} autoComplete="off">
+        <span className="eyebrow">ДОБРО ПОЖАЛОВАТЬ</span>
+        <h2>Войдите в аккаунт</h2>
+        <label>Логин<input value={username} onChange={e => setUsername(e.target.value)} required autoComplete="off" /></label>
+        <label>Пароль<input type="password" value={password} onChange={e => setPassword(e.target.value)} required autoComplete="new-password" /></label>
+        {error && <div className="form-error">{error}</div>}
+        <button className="primary wide" disabled={loading}>{loading ? 'Вход…' : 'Войти'} <ChevronRight size={18}/></button>
+      </form>
+    </div>
+  )
+}
+
+function PageTitle({ eyebrow, title, action }) {
+  return <div className="page-title"><div><span className="eyebrow">{eyebrow}</span><h1>{title}</h1></div>{action&&<div className="page-actions">{action}</div>}</div>
+}
+
+function Dashboard({ user, openTasks, openInventory }) {
+  const [stats, setStats] = useState(null)
+  const [tasks, setTasks] = useState([])
+  useEffect(() => {
+    api('/stats').then(setStats)
+    api('/tasks').then(setTasks)
+  }, [])
+  const completion = stats?.tasks ? Math.round(stats.done / stats.tasks * 100) : 0
+  return <>
+    <PageTitle eyebrow={user.role === 'admin' ? 'АДМИНИСТРАТОР' : 'МОЙ КОМПОНЕНТ'} title={`С возвращением, ${user.name.split(' ')[0]}`} />
+    <div className="metrics">
+      <Metric icon={ClipboardCheck} label="Активные задачи" value={stats ? stats.tasks : '—'} detail={`${stats?.done || 0} завершено`} tone="violet" onClick={openTasks}/>
+      <Metric icon={Boxes} label="На складе" value={stats ? stats.inventory : '—'} detail="единиц товара" tone="blue" onClick={()=>openInventory('all')}/>
+      <Metric icon={AlertTriangle} label="Низкий запас" value={stats ? stats.low_stock : '—'} detail="требуют внимания" tone="orange" onClick={()=>openInventory('low')}/>
+      <Metric icon={TrendingUp} label="Выполнение" value={`${completion}%`} detail="общий прогресс" tone="green"/>
+    </div>
+    <div className="dashboard-grid">
+      <div className="panel">
+        <div className="panel-head"><div><span className="eyebrow">АКТУАЛЬНО</span><h3>Задачи</h3></div><button className="text-button" onClick={openTasks}>Все задачи <ArrowUpRight size={16}/></button></div>
+        <div className="task-list">
+          {tasks.slice(0, 5).map(task => <div className="task-row" key={task.id}>
+            <button className={`check ${task.status === 'done' ? 'checked' : ''}`} onClick={async()=>{await api(`/tasks/${task.id}`,{method:'PATCH',body:JSON.stringify(task.status==='done'?{status:'todo',progress:0}:{status:'done',progress:100})});const [s,t]=await Promise.all([api('/stats'),api('/tasks')]);setStats(s);setTasks(t)}} />
+            <div className="task-main"><strong>{task.title}</strong><span>{task.assignee_name || 'Без исполнителя'} · до {task.due_date || 'без срока'}</span></div>
+            <span className={`status ${task.status}`}>{task.status === 'done' ? 'Готово' : task.status === 'in_progress' ? 'В работе' : 'Новая'}</span>
+          </div>)}
+          {!tasks.length && <Empty text="Задач пока нет"/>}
+        </div>
+      </div>
+      <div className="panel progress-panel">
+        <span className="eyebrow">ПРОГРЕСС НЕДЕЛИ</span>
+        <div className="progress-ring" style={{'--p': `${completion * 3.6}deg`}}><div><strong>{completion}%</strong><span>выполнено</span></div></div>
+        <div className="progress-caption"><span><i className="dot violet"/>Активно</span><strong>{stats?.tasks - stats?.done || 0}</strong></div>
+      </div>
+    </div>
+  </>
+}
+
+function Metric({icon: Icon, label, value, detail, tone, onClick}) {
+  return <button className="metric" onClick={onClick}><div className={`metric-icon ${tone}`}><Icon size={20}/></div><span>{label}</span><strong>{value}</strong><small>{detail}</small></button>
+}
+
+function Tasks({ user }) {
+  const [tasks, setTasks] = useState([])
+  const [users, setUsers] = useState([])
+  const [filter, setFilter] = useState('all')
+  const [priorityFilter,setPriorityFilter]=useState('all')
+  const [assigneeFilter,setAssigneeFilter]=useState('all')
+  const [dateSort,setDateSort]=useState('nearest')
+  const [modal, setModal] = useState(false)
+  const [error,setError]=useState('')
+  useEffect(() => { api('/tasks').then(setTasks); if (user.role === 'admin') api('/users').then(setUsers) }, [user.role])
+  async function updateTask(id, data) { await api(`/tasks/${id}`, {method:'PATCH', body:JSON.stringify(data)}); setTasks(await api('/tasks')) }
+  async function createTask(data) { await api('/tasks', {method:'POST', body:JSON.stringify(data)}); setTasks(await api('/tasks')); setModal(false) }
+  async function deleteTask(task) {
+    if(!confirm(`Удалить задачу «${task.title}»?`))return
+    try { await api(`/tasks/${task.id}`,{method:'DELETE'});setTasks(await api('/tasks'));setError('') }
+    catch(e){setError(e.message)}
+  }
+  let filtered = tasks.filter(t =>
+    (filter === 'all' || t.status === filter) &&
+    (priorityFilter === 'all' || t.priority === priorityFilter) &&
+    (assigneeFilter === 'all' || String(t.assignee_id) === assigneeFilter)
+  )
+  filtered = [...filtered].sort((a,b)=>{
+    const ad=a.due_date||'9999-12-31', bd=b.due_date||'9999-12-31'
+    return dateSort==='nearest'?ad.localeCompare(bd):bd.localeCompare(ad)
+  })
+  return <>
+    <PageTitle eyebrow="РАБОЧИЕ ПРОЦЕССЫ" title="Задачи" action={user.role === 'admin' && <button className="primary" onClick={() => setModal(true)}><Plus size={18}/>Новая задача</button>} />
+    <div className="tabs">
+      {[['all','Все'],['todo','Новые'],['in_progress','В работе'],['done','Готово']].map(([id,label]) => <button key={id} className={filter === id ? 'active':''} onClick={()=>setFilter(id)}>{label}<b>{id === 'all' ? tasks.length : tasks.filter(t=>t.status===id).length}</b></button>)}
+    </div>
+    <div className="task-toolbar">
+      <select value={priorityFilter} onChange={e=>setPriorityFilter(e.target.value)}><option value="all">Все приоритеты</option><option value="high">Высокий</option><option value="medium">Средний</option><option value="low">Низкий</option></select>
+      <select value={dateSort} onChange={e=>setDateSort(e.target.value)}><option value="nearest">Сначала ближайший срок</option><option value="farthest">Сначала дальний срок</option></select>
+      {user.role==='admin'&&<select value={assigneeFilter} onChange={e=>setAssigneeFilter(e.target.value)}><option value="all">Все сотрудники</option>{users.filter(u=>u.role==='worker').map(u=><option key={u.id} value={u.id}>{u.name}</option>)}</select>}
+    </div>
+    {error&&<div className="inline-error">{error}</div>}
+    <div className="task-cards">
+      {filtered.map(task => <div className="task-card" key={task.id}>
+        <div className="task-card-head"><span className={`priority ${task.priority}`}>{task.priority === 'high' ? 'Высокий' : task.priority === 'medium' ? 'Средний' : 'Низкий'}</span><span className="due">{task.due_date || 'Без срока'}</span></div>
+        <h3>{task.title}</h3><p>{task.description}</p>
+        <div className="assignee"><div className="avatar small">{(task.assignee_name || '?').split(' ').map(n=>n[0]).slice(0,2).join('')}</div><span>{task.assignee_name || 'Не назначена'}</span></div>
+        <div className="progress-line"><div><span style={{width:`${task.progress}%`}} /></div><b>{task.progress}%</b></div>
+        <div className="card-actions">
+          {task.status !== 'done' && <button className="secondary" onClick={() => updateTask(task.id,{status:'done',progress:100})}><ClipboardCheck size={16}/>Завершить</button>}
+          {task.status === 'done' && <button className="secondary" onClick={() => updateTask(task.id,{status:'todo',progress:0})}>Вернуть в работу</button>}
+          <button className="icon-button" title="Заметка" onClick={() => {const note=prompt('Заметка к задаче', task.note || '') ; if(note!==null) updateTask(task.id,{note})}}>✎</button>
+          {user.role==='admin'&&<button className="icon-button danger-icon" title="Удалить задачу" onClick={()=>deleteTask(task)}><Trash2 size={16}/></button>}
+        </div>
+      </div>)}
+      {!filtered.length && <Empty text="В этой категории пока нет задач"/>}
+    </div>
+    {modal && <Modal title="Новая задача" onClose={()=>setModal(false)}><TaskForm users={users} onSubmit={createTask}/></Modal>}
+  </>
+}
+
+function TaskForm({ users, onSubmit }) {
+  const [form,setForm]=useState({title:'',description:'',assignee_id:'',priority:'medium',due_date:'',status:'todo',progress:0})
+  return <form className="modal-form" onSubmit={e=>{e.preventDefault();onSubmit({...form,assignee_id:form.assignee_id?Number(form.assignee_id):null})}}>
+    <label>Название<input required value={form.title} onChange={e=>setForm({...form,title:e.target.value})}/></label>
+    <label>Описание<textarea value={form.description} onChange={e=>setForm({...form,description:e.target.value})}/></label>
+    <div className="form-row"><label>Исполнитель<select value={form.assignee_id} onChange={e=>setForm({...form,assignee_id:e.target.value})}><option value="">Не назначен</option>{users.filter(u=>u.role==='worker'&&u.active).map(u=><option key={u.id} value={u.id}>{u.name}</option>)}</select></label><label>Приоритет<select value={form.priority} onChange={e=>setForm({...form,priority:e.target.value})}><option value="low">Низкий</option><option value="medium">Средний</option><option value="high">Высокий</option></select></label></div>
+    <label>Срок<input type="date" value={form.due_date} onChange={e=>setForm({...form,due_date:e.target.value})}/></label>
+    <button className="primary wide">Создать задачу</button>
+  </form>
+}
+
+function Inventory({initialFilter='all'}) {
+  const [items,setItems]=useState([])
+  const [categories,setCategories]=useState([])
+  const [locations,setLocations]=useState([])
+  const [search,setSearch]=useState('')
+  const [categoryFilter,setCategoryFilter]=useState('all')
+  const [locationFilter,setLocationFilter]=useState('all')
+  const [stockFilter,setStockFilter]=useState(initialFilter)
+  const [modal,setModal]=useState(false)
+  const [editItem,setEditItem]=useState(null)
+  useEffect(()=>{setStockFilter(initialFilter)},[initialFilter])
+  useEffect(()=>{api('/inventory').then(setItems);api('/categories').then(setCategories);api('/locations').then(setLocations)},[])
+  async function createItem(data){await api('/inventory',{method:'POST',body:JSON.stringify(data)});setItems(await api('/inventory'));setModal(false)}
+  async function updateItem(data){await api(`/inventory/${editItem.id}`,{method:'PATCH',body:JSON.stringify(data)});setItems(await api('/inventory'));setEditItem(null)}
+  async function deleteItem(item){if(confirm(`Удалить «${item.name}» со склада?`)){await api(`/inventory/${item.id}`,{method:'DELETE'});setItems(await api('/inventory'))}}
+  async function change(id, delta){const item=items.find(i=>i.id===id); await api(`/inventory/${id}`,{method:'PATCH',body:JSON.stringify({quantity:Math.max(0,item.quantity+delta)})});setItems(await api('/inventory'))}
+  const filtered=items.filter(i =>
+    `${i.name} ${i.category} ${i.location||''}`.toLowerCase().includes(search.toLowerCase()) &&
+    (categoryFilter==='all'||i.category===categoryFilter) &&
+    (locationFilter==='all'||i.location===locationFilter) &&
+    (stockFilter==='all'||i.quantity<=5)
+  )
+  return <>
+    <PageTitle eyebrow="АКТИВЫ И РАСХОДНИКИ" title="Склад" action={<button className="primary" onClick={()=>setModal(true)}><Plus size={18}/>Добавить предмет</button>}/>
+    <div className="inventory-controls">
+      <div className="search light inventory-search"><Search size={17}/><input placeholder="Найти предмет или место хранения" value={search} onChange={e=>setSearch(e.target.value)}/></div>
+      <div className="inventory-filters">
+        <select aria-label="Фильтр по категории" value={categoryFilter} onChange={e=>setCategoryFilter(e.target.value)}><option value="all">Все категории</option>{categories.map(c=><option key={c.id}>{c.name}</option>)}</select>
+        <select aria-label="Фильтр по месту хранения" value={locationFilter} onChange={e=>setLocationFilter(e.target.value)}><option value="all">Все места</option>{locations.map(location=><option key={location.id}>{location.name}</option>)}</select>
+        <select aria-label="Фильтр по наличию" value={stockFilter} onChange={e=>setStockFilter(e.target.value)}><option value="all">Любой запас</option><option value="low">Низкий запас</option></select>
+      </div>
+    </div>
+    <div className="table-panel"><table><thead><tr><th>Предмет</th><th>Категория</th><th>Размещение</th><th>Количество</th><th>Действия</th></tr></thead><tbody>
+      {filtered.map(item=><tr key={item.id}><td><strong>{item.name}</strong></td><td><span className="category">{item.category}</span></td><td>{item.location||'—'}</td><td><div className="qty-control"><button onClick={()=>change(item.id,-1)}><Minus size={14}/></button><strong className={item.quantity<=5?'low':''}>{item.quantity}</strong><button onClick={()=>change(item.id,1)}>+</button></div></td><td><div className="row-actions"><button title="Редактировать" onClick={()=>setEditItem(item)}><Pencil size={15}/></button><button title="Удалить" onClick={()=>deleteItem(item)}><Trash2 size={15}/></button></div></td></tr>)}
+    </tbody></table>{!filtered.length&&<Empty text="Ничего не найдено"/>}</div>
+    {modal&&<Modal title="Новый предмет" onClose={()=>setModal(false)}><InventoryForm categories={categories} locations={locations} onSubmit={createItem}/></Modal>}
+    {editItem&&<Modal title="Редактировать предмет" onClose={()=>setEditItem(null)}><InventoryForm categories={categories} locations={locations} initial={editItem} onSubmit={updateItem}/></Modal>}
+  </>
+}
+
+function InventoryForm({onSubmit,categories=[],locations=[],initial=null}) {
+  const [form,setForm]=useState(initial?{name:initial.name,category:initial.category,quantity:initial.quantity,location:initial.location||'',unit:initial.unit||'шт.'}:{name:'',category:'Оборудование',quantity:0,location:'',unit:'шт.'})
+  useEffect(()=>{if(categories.length&&!categories.some(c=>c.name===form.category))setForm(f=>({...f,category:categories[0].name}))},[categories])
+  return <form className="modal-form" onSubmit={e=>{e.preventDefault();onSubmit({...form,quantity:Number(form.quantity)})}}>
+    <label>Название<input required value={form.name} onChange={e=>setForm({...form,name:e.target.value})}/></label>
+    <div className="form-row"><label>Категория<select value={form.category} onChange={e=>setForm({...form,category:e.target.value})}>{categories.map(c=><option key={c.id}>{c.name}</option>)}</select></label><label>Единица измерения<input value={form.unit} onChange={e=>setForm({...form,unit:e.target.value})}/></label></div>
+    <div className="form-row"><label>Количество<input type="number" min="0" value={form.quantity} onChange={e=>setForm({...form,quantity:e.target.value})}/></label><label>Место хранения<select value={form.location} onChange={e=>setForm({...form,location:e.target.value})}><option value="">Не выбрано</option>{locations.map(location=><option key={location.id} value={location.name}>{location.name}</option>)}</select></label></div>
+    <button className="primary wide">Добавить на склад</button>
+  </form>
+}
+
+function CategoryForm({onSubmit,initialName=''}) {
+  const [name,setName]=useState(initialName)
+  return <form className="modal-form" onSubmit={e=>{e.preventDefault();onSubmit({name})}}>
+    <label>Название категории<input required value={name} onChange={e=>setName(e.target.value)} /></label>
+    <button className="primary wide">{initialName?'Сохранить изменения':'Создать категорию'}</button>
+  </form>
+}
+
+function LocationForm({onSubmit,initialName=''}) {
+  const [name,setName]=useState(initialName)
+  return <form className="modal-form" onSubmit={e=>{e.preventDefault();onSubmit({name})}}>
+    <label>Название места / стеллажа<input required value={name} onChange={e=>setName(e.target.value)} placeholder="Например: Стеллаж A-3"/></label>
+    <button className="primary wide">{initialName?'Сохранить изменения':'Добавить место'}</button>
+  </form>
+}
+
+function InventoryReference({kind}) {
+  const isCategory=kind==='categories'
+  const endpoint=isCategory?'/categories':'/locations'
+  const title=isCategory?'Категории склада':'Места хранения'
+  const label=isCategory?'категорию':'место хранения'
+  const [rows,setRows]=useState([])
+  const [items,setItems]=useState([])
+  const [search,setSearch]=useState('')
+  const [edit,setEdit]=useState(null)
+  const [create,setCreate]=useState(false)
+  const [error,setError]=useState('')
+
+  async function load() {
+    const [references,inventory]=await Promise.all([api(endpoint),api('/inventory')])
+    setRows(references);setItems(inventory)
+  }
+  useEffect(()=>{load()},[endpoint])
+  async function save(data) {
+    try {
+      if(edit) await api(`${endpoint}/${edit.id}`,{method:'PATCH',body:JSON.stringify(data)})
+      else await api(endpoint,{method:'POST',body:JSON.stringify(data)})
+      setEdit(null);setCreate(false);setError('');await load()
+    } catch(e) {setError(e.message)}
+  }
+  async function remove(row) {
+    if(!confirm(`Удалить «${row.name}»?`))return
+    try {await api(`${endpoint}/${row.id}`,{method:'DELETE'});setError('');await load()}
+    catch(e){setError(e.message)}
+  }
+  const filtered=rows.filter(row=>row.name.toLowerCase().includes(search.toLowerCase()))
+
+  return <>
+    <PageTitle eyebrow="СПРАВОЧНИК СКЛАДА" title={title} action={<button className="primary" onClick={()=>setCreate(true)}><Plus size={18}/>Добавить {isCategory?'категорию':'место'}</button>}/>
+    <div className="reference-toolbar"><div className="search light"><Search size={17}/><input placeholder={`Поиск: ${label}`} value={search} onChange={e=>setSearch(e.target.value)}/></div><span>{filtered.length} {isCategory?'категорий':'мест'}</span></div>
+    {error&&<div className="inline-error">{error}</div>}
+    <div className="reference-list">{filtered.map(row=>{
+      const count=items.filter(item=>item[isCategory?'category':'location']===row.name).length
+      return <div className="reference-row" key={row.id}><div className={`reference-icon ${isCategory?'category-icon':'location-icon'}`}>{isCategory?<Tags size={19}/>:<MapPin size={19}/>}</div><div className="reference-name"><strong>{row.name}</strong><span>{count} {count===1?'предмет':'предметов'} на складе</span></div><div className="row-actions"><button title="Переименовать" onClick={()=>setEdit(row)}><Pencil size={15}/></button><button className="danger-icon" title="Удалить" onClick={()=>remove(row)}><Trash2 size={15}/></button></div></div>
+    })}{!filtered.length&&<Empty text={rows.length?'По запросу ничего не найдено':'Справочник пока пуст'}/>}</div>
+    {(create||edit)&&<Modal title={`${edit?'Изменить':'Добавить'} ${isCategory?'категорию':'место хранения'}`} onClose={()=>{setCreate(false);setEdit(null)}}>{isCategory?<CategoryForm initialName={edit?.name||''} onSubmit={save}/>:<LocationForm initialName={edit?.name||''} onSubmit={save}/>}</Modal>}
+  </>
+}
+
+function Team({currentUser}) {
+  const [users,setUsers]=useState([])
+  const [modal,setModal]=useState(false)
+  const [editing,setEditing]=useState(null)
+  const [error,setError]=useState('')
+  useEffect(()=>{api('/users').then(setUsers)},[])
+  async function refresh(){setUsers(await api('/users'))}
+  async function saveUser(data){
+    try {
+      if(editing) await api(`/users/${editing.id}`,{method:'PATCH',body:JSON.stringify(data)})
+      else await api('/users',{method:'POST',body:JSON.stringify(data)})
+      await refresh();setModal(false);setEditing(null);setError('')
+    } catch(e){setError(e.message)}
+  }
+  async function deactivate(user){
+    if(!confirm(`Отключить учётную запись ${user.name}? История задач и рабочего времени сохранится.`))return
+    try{await api(`/users/${user.id}`,{method:'DELETE'});await refresh();setError('')}
+    catch(e){setError(e.message)}
+  }
+  async function activate(user){
+    try{await api(`/users/${user.id}`,{method:'PATCH',body:JSON.stringify({active:true})});await refresh();setError('')}
+    catch(e){setError(e.message)}
+  }
+  return <>
+    <PageTitle eyebrow="УПРАВЛЕНИЕ ДОСТУПОМ" title="Сотрудники" action={<button className="primary" onClick={()=>setModal(true)}><Plus size={18}/>Добавить сотрудника</button>}/>
+    {error&&<div className="inline-error">{error}</div>}
+    <div className="team-grid">{users.map(u=><div className={`team-card ${u.active?'':'inactive'}`} key={u.id}><div className="avatar large">{u.name.split(' ').map(n=>n[0]).slice(0,2).join('')}</div><h3>{u.name}</h3><span>@{u.username}</span><div className="team-meta"><b className={u.role}>{u.role==='admin'?'Администратор':'Сотрудник'}</b><span>{u.active?'Активен':'Отключён'}</span></div><div className="employee-actions"><button className="secondary" onClick={()=>{setEditing(u);setModal(true)}}><Pencil size={15}/>Изменить</button>{u.active?<button className="employee-disable" disabled={u.id===currentUser.id} title={u.id===currentUser.id?'Нельзя отключить свою учётную запись':'Отключить доступ'} onClick={()=>deactivate(u)}><Trash2 size={15}/></button>:<button className="employee-restore" title="Восстановить доступ" onClick={()=>activate(u)}><RotateCcw size={15}/></button>}</div></div>)}</div>
+    {modal&&<Modal title={editing?'Редактировать сотрудника':'Новый сотрудник'} onClose={()=>{setModal(false);setEditing(null)}}><UserForm initial={editing} currentUser={currentUser} onSubmit={saveUser}/></Modal>}
+  </>
+}
+
+function UserForm({onSubmit,initial=null,currentUser}) {
+  const [form,setForm]=useState({name:initial?.name||'',username:initial?.username||'',password:'',role:initial?.role||'worker'})
+  const isEditingSelf=initial?.id===currentUser.id
+  return <form className="modal-form" onSubmit={e=>{e.preventDefault();const data={...form};if(!data.password)delete data.password;onSubmit(data)}}><label>Имя<input required value={form.name} onChange={e=>setForm({...form,name:e.target.value})}/></label><label>Логин<input required pattern="[A-Za-z0-9._-]+" value={form.username} onChange={e=>setForm({...form,username:e.target.value.toLowerCase()})}/></label><label>{initial?'Новый пароль (необязательно)':'Пароль'}<input type="password" required={!initial} minLength={6} autoComplete="new-password" placeholder={initial?'Оставьте пустым, чтобы не менять':''} value={form.password} onChange={e=>setForm({...form,password:e.target.value})}/></label><label>Роль<select disabled={isEditingSelf} value={form.role} onChange={e=>setForm({...form,role:e.target.value})}><option value="worker">Сотрудник</option><option value="admin">Администратор</option></select>{isEditingSelf&&<small>Нельзя менять собственную роль</small>}</label><button className="primary wide">{initial?'Сохранить изменения':'Создать аккаунт'}</button></form>
+}
+
+function SettingsPage({user,setUser,prefs,setPrefs}) {
+  const [saving,setSaving]=useState(false)
+  const [account,setAccount]=useState({username:user.username,password:''})
+  const [accountMessage,setAccountMessage]=useState('')
+  const [accountError,setAccountError]=useState('')
+  async function save(next) {
+    const updated={...prefs,...next}
+    setPrefs(updated)
+    setSaving(true)
+    try { await api('/preferences',{method:'PUT',body:JSON.stringify(updated)}) } finally { setSaving(false) }
+  }
+  async function saveAccount(e) {
+    e.preventDefault()
+    setAccountMessage('');setAccountError('')
+    const data={username:account.username}
+    if(account.password) data.password=account.password
+    try {
+      await api('/account',{method:'PUT',body:JSON.stringify(data)})
+      const updated={...user,username:account.username}
+      localStorage.setItem('user',JSON.stringify(updated))
+      setUser(updated)
+      setAccount({...account,password:''})
+      setAccountMessage('Данные аккаунта обновлены')
+    } catch (error) {setAccountError(error.message)}
+  }
+  const allowAccent=['violet','midnight'].includes(prefs.theme)
+  return <>
+    <PageTitle eyebrow="ПЕРСОНАЛИЗАЦИЯ" title="Настройки интерфейса"/>
+    <div className="settings-grid">
+      <div className="panel settings-card">
+        <span className="eyebrow">ЦВЕТОВАЯ СХЕМА</span>
+        <h3>Тема оформления</h3>
+        <div className="theme-options">
+          {[['violet','Светлая'],['midnight','Тёмная'],['ocean','Океан'],['forest','Лесная']].map(([id,label])=><button key={id} className={`theme-choice ${prefs.theme===id?'active':''}`} onClick={()=>save({theme:id})}><i className={`theme-preview ${id}`}/><span>{label}</span></button>)}
+        </div>
+      </div>
+      <div className="panel settings-card">
+        <span className="eyebrow">АКЦЕНТ</span>
+        <h3>Цвет элементов</h3>
+        <div className={`accent-options ${allowAccent?'':'disabled'}`}>{[['violet','Фиолетовый'],['blue','Синий'],['cyan','Бирюзовый'],['green','Зелёный'],['lime','Лаймовый'],['orange','Оранжевый'],['coral','Коралловый'],['rose','Розовый']].map(([id,label])=><button key={id} title={allowAccent?label:'Цвет акцента доступен только в светлой и тёмной темах'} disabled={!allowAccent} className={`accent-choice ${id} ${prefs.accent===id?'active':''}`} onClick={()=>save({accent:id})}/>)}</div>
+        {!allowAccent&&<small className="setting-hint">Цветовые акценты доступны только для светлой и тёмной тем.</small>}
+      </div>
+      <form className="panel settings-card account-settings" onSubmit={saveAccount}>
+        <span className="eyebrow">УЧЁТНАЯ ЗАПИСЬ</span>
+        <h3>Логин и пароль</h3>
+        <label>Новый логин<input required pattern="[A-Za-z0-9._-]+" value={account.username} onChange={e=>setAccount({...account,username:e.target.value.toLowerCase()})}/></label>
+        <label>Новый пароль<input type="password" minLength={6} autoComplete="new-password" placeholder="Оставьте пустым, чтобы не менять" value={account.password} onChange={e=>setAccount({...account,password:e.target.value})}/></label>
+        {accountError&&<span className="account-error">{accountError}</span>}
+        {accountMessage&&<span className="account-success">{accountMessage}</span>}
+        <button className="primary">Сохранить данные</button>
+      </form>
+      <div className="panel settings-card">
+        <span className="eyebrow">КОМПАКТНОСТЬ</span>
+        <h3>Размер интерфейса</h3>
+        <div className="density-options">{[['compact','Компактный'],['comfortable','Стандартный']].map(([id,label])=><button key={id} className={prefs.density===id?'active':''} onClick={()=>save({density:id})}>{label}</button>)}</div>
+        <label className="font-scale">Масштаб текста <b>{prefs.font_scale}%</b><input type="range" min="85" max="115" step="5" value={prefs.font_scale} onChange={e=>save({font_scale:Number(e.target.value)})}/></label>
+      </div>
+    </div>
+    {saving&&<div className="saving-toast">Сохраняю настройки…</div>}
+  </>
+}
+
+function Files({user}) {
+  const [data,setData]=useState({items:[],used:0,limit:15*1024*1024*1024})
+  const [progress,setProgress]=useState(0)
+  const [uploading,setUploading]=useState(false)
+  const [search,setSearch]=useState('')
+  const [owner,setOwner]=useState('')
+  const [users,setUsers]=useState([])
+  const [typeFilter,setTypeFilter]=useState('all')
+  const [dateSort,setDateSort]=useState('newest')
+  const [folderId,setFolderId]=useState(null)
+  const [folderModal,setFolderModal]=useState(false)
+  const [folders,setFolders]=useState([])
+  const [folderName,setFolderName]=useState('')
+  const [folderError,setFolderError]=useState('')
+
+  async function load() {
+    const params=new URLSearchParams()
+    if(owner)params.set('owner_id',owner)
+    if(folderId)params.set('folder_id',folderId)
+    const result=await api('/files'+(params.toString()?`?${params}`:''))
+    setData(result);setFolders(result.folders||[])
+  }
+  useEffect(()=>{load();if(user.role==='admin')api('/users').then(setUsers)},[])
+  useEffect(()=>{load()},[owner,folderId])
+
+  function upload(file) {
+    if(!file) return
+    setUploading(true);setProgress(0)
+    const xhr=new XMLHttpRequest()
+    xhr.open('POST',API+'/files/upload'+(folderId?`?folder_id=${folderId}`:''))
+    xhr.setRequestHeader('Authorization','Bearer '+localStorage.getItem('token'))
+    xhr.upload.onprogress=e=>{if(e.lengthComputable)setProgress(Math.round(e.loaded/e.total*100))}
+    xhr.onload=async()=>{setUploading(false);setProgress(0);if(xhr.status>=200&&xhr.status<300)load();else alert(JSON.parse(xhr.responseText||'{}').detail||'Не удалось загрузить файл')}
+    xhr.onerror=()=>{setUploading(false);alert('Ошибка загрузки')}
+    const form=new FormData();form.append('upload',file);xhr.send(form)
+  }
+  async function download(file) {
+    const response=await fetch(API+'/files/'+file.id+'/download',{headers:{Authorization:'Bearer '+localStorage.getItem('token')}})
+    const blob=await response.blob()
+    const url=URL.createObjectURL(blob)
+    const a=document.createElement('a');a.href=url;a.download=file.original_name;document.body.appendChild(a);a.click();a.remove();URL.revokeObjectURL(url)
+  }
+  async function remove(file) {
+    if(!confirm(`Удалить «${file.original_name}»?`)) return
+    await api('/files/'+file.id,{method:'DELETE'});load()
+  }
+  async function rename(file) {
+    const name=prompt('Новое название файла',file.original_name)
+    if(name&&name!==file.original_name){await api('/files/'+file.id,{method:'PATCH',body:JSON.stringify({name})});load()}
+  }
+  async function deleteFolder(folder) {
+    if(!confirm(`Удалить папку «${folder.name}»?`))return
+    try {await api(`/files/folders/${folder.id}`,{method:'DELETE'});setFolderError('');await load()}
+    catch(e){setFolderError(e.message)}
+  }
+  let filtered=data.items.filter(f=>{
+    const text=`${f.original_name} ${f.owner_name}`.toLowerCase().includes(search.toLowerCase())
+    const mime=f.mime_type||''
+    const typeOk=typeFilter==='all'||
+      (typeFilter==='image'&&mime.startsWith('image/'))||
+      (typeFilter==='document'&&(mime.includes('pdf')||mime.includes('word')||mime.includes('text')||mime.includes('document')||mime.includes('spreadsheet')))||
+      (typeFilter==='archive'&&(mime.includes('zip')||mime.includes('rar')||mime.includes('7z')||mime.includes('tar')))||
+      (typeFilter==='other'&&!mime.startsWith('image/')&&!mime.includes('pdf')&&!mime.includes('word')&&!mime.includes('text')&&!mime.includes('document')&&!mime.includes('spreadsheet')&&!mime.includes('zip')&&!mime.includes('rar')&&!mime.includes('7z')&&!mime.includes('tar'))
+    return text&&typeOk
+  })
+  filtered=[...filtered].sort((a,b)=>dateSort==='newest'?b.updated_at.localeCompare(a.updated_at):a.updated_at.localeCompare(b.updated_at))
+  const usedPercent=Math.min(100,data.used/data.limit*100)
+  return <>
+    <PageTitle eyebrow="ОБЩЕЕ ХРАНИЛИЩЕ" title="Файлы" action={<><label className="primary upload-button"><Upload size={18}/>Загрузить файл<input type="file" onChange={e=>upload(e.target.files[0])}/></label><button className="secondary" onClick={()=>setFolderModal(true)}><Plus size={16}/>Новая папка</button></>}/>
+    {uploading&&<div className="upload-progress"><div><span>Загрузка файла</span><b>{progress}%</b></div><i><b style={{width:`${progress}%`}}/></i></div>}
+    <div className="storage-grid">
+      <div className="panel storage-card"><div className="storage-icon"><FolderUp size={22}/></div><span>Моё хранилище</span><strong>{formatSize(data.used)} <small>из 15 ГБ</small></strong><i><b style={{width:`${usedPercent}%`}}/></i></div>
+    </div>
+    <div className="files-toolbar"><div className="search light file-search"><Search size={17}/><input placeholder="Поиск по названию файла" value={search} onChange={e=>setSearch(e.target.value)}/></div><div className="file-filters"><select aria-label="Тип файла" value={typeFilter} onChange={e=>setTypeFilter(e.target.value)}><option value="all">Все типы</option><option value="document">Документы</option><option value="image">Изображения</option><option value="archive">Архивы</option><option value="other">Прочее</option></select><select aria-label="Сортировка по дате" value={dateSort} onChange={e=>setDateSort(e.target.value)}><option value="newest">Сначала новые</option><option value="oldest">Сначала старые</option></select>{user.role==='admin'&&<select aria-label="Владелец файла" value={owner} onChange={e=>setOwner(e.target.value)}><option value="">Все сотрудники</option>{users.map(u=><option key={u.id} value={u.id}>{u.name}</option>)}</select>}</div></div>
+    {folderError&&<div className="inline-error">{folderError}</div>}
+    {folderId&&<button className="secondary folder-back" onClick={()=>setFolderId(null)}>← На уровень выше</button>}
+    {folders.length>0&&<div className="folder-grid">{folders.map(folder=><div className="folder-card" key={folder.id}><button className="folder-open" onClick={()=>setFolderId(folder.id)}><FolderUp size={20}/><strong>{folder.name}</strong><span>Открыть папку</span></button>{folder.user_id===user.id&&<button className="folder-delete" title="Удалить папку" onClick={()=>deleteFolder(folder)}><Trash2 size={15}/></button>}</div>)}</div>}
+    <div className="table-panel file-table"><table><thead><tr><th>Файл</th><th>Владелец</th><th>Размер</th><th>Обновлён</th><th/></tr></thead><tbody>{filtered.map(file=><tr key={file.id}><td><strong>{file.original_name}</strong><span className="file-mime">{file.mime_type||'Файл'}</span></td><td><span className="owner-chip">{file.owner_name}</span></td><td>{formatSize(file.size)}</td><td>{new Date(file.updated_at).toLocaleString('ru-RU',{dateStyle:'short',timeStyle:'short'})}</td><td><div className="file-actions"><button title="Скачать" onClick={()=>download(file)}><Download size={16}/></button>{file.user_id===user.id&&<><button title="Переименовать" onClick={()=>rename(file)}><Pencil size={15}/></button><button title="Удалить" onClick={()=>remove(file)}><Trash2 size={15}/></button></>}</div></td></tr>)}</tbody></table>{!filtered.length&&<Empty text="Файлов пока нет"/>}</div>
+    {folderModal&&<Modal title="Новая папка" onClose={()=>setFolderModal(false)}><form className="modal-form" onSubmit={async e=>{e.preventDefault();await api('/files/folders',{method:'POST',body:JSON.stringify({name:folderName,parent_id:folderId})});setFolderName('');setFolderModal(false);load()}}><label>Название папки<input required value={folderName} onChange={e=>setFolderName(e.target.value)}/></label><button className="primary wide">Создать папку</button></form></Modal>}
+  </>
+}
+
+function formatSize(bytes) {
+  if(!bytes)return '0 Б'
+  const units=['Б','КБ','МБ','ГБ','ТБ']
+  const index=Math.min(units.length-1,Math.floor(Math.log(bytes)/Math.log(1024)))
+  return `${(bytes/Math.pow(1024,index)).toFixed(index?1:0)} ${units[index]}`
+}
+
+function minutes(entry) {
+  const [sh, sm] = entry.start_time.split(':').map(Number)
+  const [eh, em] = entry.end_time.split(':').map(Number)
+  return eh * 60 + em - sh * 60 - sm
+}
+
+function formatHours(value) {
+  const h = Math.floor(value / 60)
+  const m = value % 60
+  return `${h}ч ${String(m).padStart(2, '0')}м`
+}
+
+function TimeBoard({ user }) {
+  const today = new Date().toISOString().slice(0, 10)
+  const monthStart = today.slice(0, 7) + '-01'
+  const [entries,setEntries]=useState([])
+  const [users,setUsers]=useState([])
+  const [start,setStart]=useState(monthStart)
+  const [end,setEnd]=useState(today)
+  const [selectedUser,setSelectedUser]=useState('')
+  const [form,setForm]=useState({date:today,start_time:'09:00',end_time:'18:00',note:''})
+  const [modal,setModal]=useState(false)
+
+  async function load() {
+    const params = new URLSearchParams()
+    if (start) params.set('start', start)
+    if (end) params.set('end', end)
+    if (selectedUser) params.set('user_id', selectedUser)
+    setEntries(await api('/time?' + params.toString()))
+  }
+  useEffect(()=>{ load(); if(user.role==='admin') api('/users').then(setUsers) },[])
+  async function submit(e) {
+    e.preventDefault()
+    await api('/time',{method:'POST',body:JSON.stringify(form)})
+    setModal(false)
+    load()
+  }
+  const total = entries.reduce((sum,e)=>sum+minutes(e),0)
+  const byDay = useMemo(()=>Object.fromEntries(entries.map(e=>[e.date,(Object.fromEntries(entries.filter(x=>x.date===e.date).map(x=>[x.id,x]))) ])),[entries])
+
+  return <>
+    <PageTitle eyebrow="РАБОЧЕЕ ВРЕМЯ" title="Календарь" action={<button className="primary" onClick={()=>setModal(true)}><Plus size={18}/>Добавить смену</button>}/>
+    <div className="time-layout">
+      <div className="panel calendar-panel">
+        <div className="panel-head"><div><span className="eyebrow">ПЕРИОД</span><h3>Записи смен</h3></div></div>
+        <div className="time-filters">
+          <label>С<input type="date" value={start} onChange={e=>setStart(e.target.value)}/></label>
+          <label>По<input type="date" value={end} onChange={e=>setEnd(e.target.value)}/></label>
+          {user.role==='admin'&&<label>Сотрудник<select value={selectedUser} onChange={e=>setSelectedUser(e.target.value)}><option value="">Все сотрудники</option>{users.filter(u=>u.role==='worker').map(u=><option key={u.id} value={u.id}>{u.name}</option>)}</select></label>}
+          <button className="secondary" onClick={load}>Применить</button>
+        </div>
+        <div className="entries">
+          {entries.map(e=><div className="entry" key={e.id}><div className="date-badge"><b>{new Date(e.date+'T12:00').toLocaleDateString('ru-RU',{day:'2-digit'})}</b><span>{new Date(e.date+'T12:00').toLocaleDateString('ru-RU',{month:'short'}).replace('.','')}</span></div><div className="entry-main"><strong>{e.start_time} — {e.end_time}</strong><span>{e.user_name}{e.note?' · '+e.note:''}</span></div><b className="entry-hours">{formatHours(minutes(e))}</b>{user.role==='admin'&&<button className="icon-button" onClick={async()=>{await api(`/time/${e.id}`,{method:'DELETE'});load()}}><X size={16}/></button>}</div>)}
+          {!entries.length&&<Empty text="За выбранный период записей нет"/>}
+        </div>
+      </div>
+      <aside className="time-summary">
+        <span className="eyebrow">ИТОГО ЗА ПЕРИОД</span>
+        <strong className="hours-total">{formatHours(total)}</strong>
+        <div className="summary-line"><span>Смен</span><b>{entries.length}</b></div>
+        <div className="summary-line"><span>Средняя смена</span><b>{entries.length?formatHours(Math.round(total/entries.length)):'0ч 00м'}</b></div>
+        <div className="summary-days">
+          {Object.keys(byDay).length ? Object.keys(byDay).slice(0,5).map(d=><div key={d}><span>{new Date(d+'T12:00').toLocaleDateString('ru-RU',{weekday:'short',day:'numeric'})}</span><i><b style={{width:`${Math.min(100, entries.filter(e=>e.date===d).reduce((s,e)=>s+minutes(e),0)/600*100)}%`}}/></i></div>) : null}
+        </div>
+      </aside>
+    </div>
+    {modal&&<Modal title="Добавить смену" onClose={()=>setModal(false)}><form className="modal-form" onSubmit={submit}>
+      {user.role==='admin'&&<label>Сотрудник<select value={form.user_id||''} onChange={e=>setForm({...form,user_id:Number(e.target.value)||null})}><option value="">Мне</option>{users.filter(u=>u.role==='worker').map(u=><option key={u.id} value={u.id}>{u.name}</option>)}</select></label>}
+      <label>Дата<input type="date" required value={form.date} onChange={e=>setForm({...form,date:e.target.value})}/></label>
+      <div className="form-row"><label>Приход<input type="time" required value={form.start_time} onChange={e=>setForm({...form,start_time:e.target.value})}/></label><label>Уход<input type="time" required value={form.end_time} onChange={e=>setForm({...form,end_time:e.target.value})}/></label></div>
+      <label>Заметка<input value={form.note} onChange={e=>setForm({...form,note:e.target.value})}/></label>
+      <button className="primary wide">Сохранить смену</button>
+    </form></Modal>}
+  </>
+}
+
+function Modal({title,onClose,children}) {
+  return <div className="modal-backdrop"><div className="modal"><div className="modal-head"><h2>{title}</h2><button className="icon-button" onClick={onClose}><X size={18}/></button></div>{children}</div></div>
+}
+
+function Empty({text}) {
+  return <div className="empty"><Boxes size={25}/><span>{text}</span></div>
+}
+
+export default App
