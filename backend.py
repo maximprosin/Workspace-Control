@@ -1,4 +1,13 @@
+"""HTTP API Workspace Control.
+
+Маршруты FastAPI отвечают за авторизацию и правила работы приложения. Структурные
+данные хранятся в SQLite, а содержимое загруженных файлов — в ``storage/<user_id>``.
+Функция ``db()`` открывает отдельное соединение с БД для запроса; изменения схемы
+выполняются миграциями Alembic из каталога ``migrations``.
+"""
+
 import hashlib
+import math
 import os
 import sqlite3
 from pathlib import Path
@@ -10,7 +19,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.responses import FileResponse
 from jose import JWTError, jwt
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 DB_PATH = os.environ.get("WORKSPACE_DB_PATH", os.path.join(os.path.dirname(__file__), "workspace.db"))
 STORAGE_ROOT = Path(__file__).resolve().parent / "storage"
@@ -18,7 +27,7 @@ STORAGE_ROOT.mkdir(parents=True, exist_ok=True)
 SECRET = "change-this-secret-before-production"
 ALGORITHM = "HS256"
 
-app = FastAPI(title="Workspace Control v1.0.1")
+app = FastAPI(title="Workspace Control v1.1.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origin_regex=r"https?://(localhost|127\.0\.0\.1|([0-9]{1,3}\.){3}[0-9]{1,3}|avrorait|.*\.ts\.net|avrora-workspace\.com)(:[0-9]+)?",
@@ -30,18 +39,21 @@ security = HTTPBearer()
 
 
 def db():
+    """Создать соединение с настроенной БД, возвращающее строки по именам столбцов."""
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     return conn
 
 
 def password_hash(password: str) -> str:
+    """Хранить соль и PBKDF2-хеш вместо исходного пароля пользователя."""
     salt = os.urandom(16).hex()
     digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt.encode(), 100_000).hex()
     return f"{salt}${digest}"
 
 
 def verify_password(password: str, stored: str) -> bool:
+    """Проверить пароль по формату «соль$хеш», используемому в таблице users."""
     try:
         salt, digest = stored.split("$")
         candidate = hashlib.pbkdf2_hmac("sha256", password.encode(), salt.encode(), 100_000).hex()
@@ -51,6 +63,7 @@ def verify_password(password: str, stored: str) -> bool:
 
 
 def current_user(credentials: HTTPAuthorizationCredentials = Depends(security)):
+    """Проверить bearer-токен и убедиться, что учётная запись активна."""
     try:
         payload = jwt.decode(credentials.credentials, SECRET, algorithms=[ALGORITHM])
         uid = payload.get("uid")
@@ -65,11 +78,13 @@ def current_user(credentials: HTTPAuthorizationCredentials = Depends(security)):
 
 
 def require_admin(user=Depends(current_user)):
+    """Зависимость FastAPI для ограничения маршрута ролью администратора."""
     if user["role"] != "admin":
         raise HTTPException(403, "Недостаточно прав")
     return user
 
 
+# Pydantic-модели описывают входные данные API и одновременно проверяют их типы.
 class Login(BaseModel):
     username: str
     password: str
@@ -81,6 +96,7 @@ class UserCreate(BaseModel):
     email: Optional[str] = None
     password: str
     role: str = "worker"
+    hourly_rate: Optional[float] = None
 
 
 class UserUpdate(BaseModel):
@@ -89,6 +105,7 @@ class UserUpdate(BaseModel):
     password: Optional[str] = None
     role: Optional[str] = None
     active: Optional[bool] = None
+    hourly_rate: Optional[float] = None
 
 
 class TaskCreate(BaseModel):
@@ -100,6 +117,35 @@ class TaskCreate(BaseModel):
     due_date: Optional[str] = None
     progress: int = 0
     note: Optional[str] = ""
+    steps: list[str] = Field(default_factory=list)
+
+
+class TaskStepUpdate(BaseModel):
+    done: bool
+
+
+class OrderCreate(BaseModel):
+    item_name: str
+    inventory_item_id: Optional[int] = None
+    quantity: int
+    needed_by: Optional[str] = None
+    links: Optional[str] = ""
+
+
+class OrderUpdate(BaseModel):
+    item_name: Optional[str] = None
+    inventory_item_id: Optional[int] = None
+    quantity: Optional[int] = None
+    needed_by: Optional[str] = None
+    links: Optional[str] = None
+    archived: Optional[bool] = None
+
+
+class OrderReceive(BaseModel):
+    quantity: int
+    category: Optional[str] = ""
+    location: Optional[str] = ""
+    unit: Optional[str] = "шт."
 
 
 class InventoryCreate(BaseModel):
@@ -152,6 +198,7 @@ class AccountUpdate(BaseModel):
     password: Optional[str] = None
 
 
+# Авторизация, данные текущего пользователя и изменение личных учётных данных.
 @app.post("/api/login")
 def login(data: Login):
     conn = db()
@@ -160,7 +207,7 @@ def login(data: Login):
     if not user or not verify_password(data.password, user["password_hash"]):
         raise HTTPException(401, "Неверный логин или пароль")
     token = jwt.encode({"uid": user["id"], "exp": datetime.utcnow() + timedelta(days=7)}, SECRET, algorithm=ALGORITHM)
-    return {"token": token, "user": {"id": user["id"], "name": user["name"], "username": user["username"], "email": user["email"], "role": user["role"]}}
+    return {"token": token, "user": {"id": user["id"], "name": user["name"], "username": user["username"], "email": user["email"], "role": user["role"], "hourly_rate": user["hourly_rate"]}}
 
 
 @app.get("/api/me")
@@ -197,7 +244,7 @@ def update_account(data: AccountUpdate, user=Depends(current_user)):
 @app.get("/api/users")
 def users(user=Depends(require_admin)):
     conn = db()
-    rows = conn.execute("SELECT id,name,username,email,role,active,created_at FROM users ORDER BY name").fetchall()
+    rows = conn.execute("SELECT id,name,username,email,role,active,hourly_rate,created_at FROM users ORDER BY name").fetchall()
     conn.close()
     return [dict(r) for r in rows]
 
@@ -209,11 +256,13 @@ def create_user(data: UserCreate, user=Depends(require_admin)):
         raise HTTPException(400, "Логин должен содержать только буквы, цифры, точку, дефис или подчёркивание")
     if data.role not in ("admin", "worker"):
         raise HTTPException(400, "Недопустимая роль пользователя")
+    if data.hourly_rate is not None and (not math.isfinite(data.hourly_rate) or data.hourly_rate < 0):
+        raise HTTPException(400, "Ставка должна быть неотрицательным числом")
     conn = db()
     try:
         email = (data.email or f"{username}@workspace.local").strip().lower()
-        cur = conn.execute("INSERT INTO users(name,username,email,password_hash,role,created_at) VALUES(?,?,?,?,?,?)",
-                           (data.name.strip(), username, email, password_hash(data.password), data.role, datetime.now().isoformat()))
+        cur = conn.execute("INSERT INTO users(name,username,email,password_hash,role,created_at,hourly_rate) VALUES(?,?,?,?,?,?,?)",
+                           (data.name.strip(), username, email, password_hash(data.password), data.role, datetime.now().isoformat(), data.hourly_rate))
         conn.commit()
         uid = cur.lastrowid
     except sqlite3.IntegrityError:
@@ -246,6 +295,10 @@ def update_user(user_id: int, data: UserUpdate, admin=Depends(require_admin)):
         fields["role"] = data.role
     if data.active is not None:
         fields["active"] = int(data.active)
+    if "hourly_rate" in data.model_fields_set:
+        if data.hourly_rate is not None and (not math.isfinite(data.hourly_rate) or data.hourly_rate < 0):
+            raise HTTPException(400, "Ставка должна быть неотрицательным числом")
+        fields["hourly_rate"] = data.hourly_rate
     if not fields:
         raise HTTPException(400, "Нет полей для обновления")
     if user_id == admin["id"] and (fields.get("role") not in (None, "admin") or fields.get("active") == 0):
@@ -300,6 +353,7 @@ def deactivate_user(user_id: int, admin=Depends(require_admin)):
     return {"ok": True}
 
 
+# Задачи доступны исполнителям и администраторам; подзадачи меняют общий прогресс.
 @app.get("/api/tasks")
 def get_tasks(user=Depends(current_user)):
     conn = db()
@@ -307,12 +361,28 @@ def get_tasks(user=Depends(current_user)):
         rows = conn.execute("SELECT t.*, u.name assignee_name FROM tasks t LEFT JOIN users u ON u.id=t.assignee_id ORDER BY t.created_at DESC").fetchall()
     else:
         rows = conn.execute("SELECT t.*, u.name assignee_name FROM tasks t LEFT JOIN users u ON u.id=t.assignee_id WHERE t.assignee_id=? ORDER BY t.created_at DESC", (user["id"],)).fetchall()
+    tasks = [dict(r) for r in rows]
+    if tasks:
+        task_ids = [task["id"] for task in tasks]
+        placeholders = ",".join("?" for _ in task_ids)
+        steps = conn.execute(
+            f"SELECT id,task_id,title,done,position FROM task_steps WHERE task_id IN ({placeholders}) ORDER BY position,id",
+            task_ids,
+        ).fetchall()
+        steps_by_task = {}
+        for step in steps:
+            steps_by_task.setdefault(step["task_id"], []).append(dict(step))
+        for task in tasks:
+            task["steps"] = steps_by_task.get(task["id"], [])
     conn.close()
-    return [dict(r) for r in rows]
+    return tasks
 
 
 @app.post("/api/tasks")
 def create_task(data: TaskCreate, user=Depends(require_admin)):
+    steps = [step.strip() for step in data.steps if step.strip()]
+    if len(steps) > 30 or any(len(step) > 300 for step in steps):
+        raise HTTPException(400, "Можно добавить до 30 подзадач длиной не более 300 символов")
     conn = db()
     if data.assignee_id is not None:
         assignee = conn.execute("SELECT id FROM users WHERE id=? AND active=1",
@@ -326,6 +396,10 @@ def create_task(data: TaskCreate, user=Depends(require_admin)):
     if data.assignee_id:
         conn.execute("INSERT INTO notifications(user_id,title,message,target_type,target_id,created_at) VALUES(?,?,?,?,?,?)",
                      (data.assignee_id, "Новая задача", data.title, "task", cur.lastrowid, datetime.now().isoformat()))
+    conn.executemany(
+        "INSERT INTO task_steps(task_id,title,position) VALUES(?,?,?)",
+        [(cur.lastrowid, title, position) for position, title in enumerate(steps)],
+    )
     conn.commit()
     tid = cur.lastrowid
     conn.close()
@@ -354,11 +428,50 @@ def update_task(task_id: int, data: dict, user=Depends(current_user)):
         if not assignee:
             conn.close()
             raise HTTPException(400, "Исполнитель не найден или отключён")
-    set_sql = ",".join(f"{k}=?" for k in fields)
-    conn.execute(f"UPDATE tasks SET {set_sql} WHERE id=?", [*fields.values(), task_id])
+    step_count = conn.execute("SELECT COUNT(*) FROM task_steps WHERE task_id=?", (task_id,)).fetchone()[0]
+    if step_count:
+        if fields.get("status") == "done":
+            conn.execute("UPDATE task_steps SET done=1 WHERE task_id=?", (task_id,))
+            fields["progress"] = 100
+        elif fields.get("status") == "todo":
+            conn.execute("UPDATE task_steps SET done=0 WHERE task_id=?", (task_id,))
+            fields["progress"] = 0
+        else:
+            fields.pop("progress", None)
+    if fields:
+        set_sql = ",".join(f"{k}=?" for k in fields)
+        conn.execute(f"UPDATE tasks SET {set_sql} WHERE id=?", [*fields.values(), task_id])
     conn.commit()
     conn.close()
     return {"ok": True}
+
+
+@app.patch("/api/tasks/{task_id}/steps/{step_id}")
+def update_task_step(task_id: int, step_id: int, data: TaskStepUpdate, user=Depends(current_user)):
+    conn = db()
+    task = conn.execute("SELECT assignee_id,status FROM tasks WHERE id=?", (task_id,)).fetchone()
+    if not task:
+        conn.close()
+        raise HTTPException(404, "Задача не найдена")
+    if user["role"] != "admin" and task["assignee_id"] != user["id"]:
+        conn.close()
+        raise HTTPException(403, "Можно изменять только подзадачи своих задач")
+    step = conn.execute("SELECT id FROM task_steps WHERE id=? AND task_id=?", (step_id, task_id)).fetchone()
+    if not step:
+        conn.close()
+        raise HTTPException(404, "Подзадача не найдена")
+    conn.execute("UPDATE task_steps SET done=? WHERE id=?", (int(data.done), step_id))
+    totals = conn.execute(
+        "SELECT COUNT(*) total,SUM(done) completed FROM task_steps WHERE task_id=?",
+        (task_id,),
+    ).fetchone()
+    completed = totals["completed"] or 0
+    progress = round(completed * 100 / totals["total"])
+    status = "done" if completed == totals["total"] else ("todo" if completed == 0 else "in_progress")
+    conn.execute("UPDATE tasks SET progress=?,status=? WHERE id=?", (progress, status, task_id))
+    conn.commit()
+    conn.close()
+    return {"ok": True, "progress": progress, "status": status}
 
 
 @app.delete("/api/tasks/{task_id}")
@@ -369,12 +482,178 @@ def delete_task(task_id: int, user=Depends(require_admin)):
         conn.close()
         raise HTTPException(404, "Задача не найдена")
     conn.execute("DELETE FROM notifications WHERE target_type='task' AND target_id=?", (task_id,))
+    conn.execute("DELETE FROM task_steps WHERE task_id=?", (task_id,))
     conn.execute("DELETE FROM tasks WHERE id=?", (task_id,))
     conn.commit()
     conn.close()
     return {"ok": True}
 
 
+# Заказы принадлежат создавшему их сотруднику; получение связывает заказ со складом.
+@app.get("/api/orders")
+def get_orders(archived: bool = False, owner_id: Optional[int] = None, user=Depends(current_user)):
+    conn = db()
+    query = """SELECT o.*,u.name owner_name FROM orders o
+               JOIN users u ON u.id=o.owner_id WHERE o.archived=?"""
+    params = [int(archived)]
+    if user["role"] != "admin":
+        query += " AND o.owner_id=?"
+        params.append(user["id"])
+    elif owner_id:
+        query += " AND o.owner_id=?"
+        params.append(owner_id)
+    query += " ORDER BY (o.needed_by IS NULL),o.needed_by,o.created_at DESC"
+    rows = conn.execute(query, params).fetchall()
+    conn.close()
+    return [dict(row) for row in rows]
+
+
+@app.post("/api/orders")
+def create_order(data: OrderCreate, user=Depends(current_user)):
+    """Создать заказ и сохранить связь с товаром, если он выбран из каталога склада."""
+    item_name = data.item_name.strip()
+    if data.quantity <= 0:
+        raise HTTPException(400, "Количество должно быть больше нуля")
+    if not item_name and not data.inventory_item_id:
+        raise HTTPException(400, "Укажите название предмета")
+    conn = db()
+    item_id = data.inventory_item_id
+    if item_id is not None:
+        item = conn.execute("SELECT id,name FROM inventory WHERE id=?", (item_id,)).fetchone()
+        if not item:
+            conn.close()
+            raise HTTPException(404, "Предмет склада не найден")
+        item_name = item["name"]
+    if not item_name:
+        conn.close()
+        raise HTTPException(400, "Укажите название предмета")
+    now = datetime.now().isoformat()
+    cur = conn.execute(
+        """INSERT INTO orders(owner_id,item_name,inventory_item_id,quantity,needed_by,links,created_at,updated_at)
+           VALUES(?,?,?,?,?,?,?,?)""",
+        (user["id"], item_name, item_id, data.quantity, data.needed_by, (data.links or "").strip(), now, now),
+    )
+    conn.commit()
+    order_id = cur.lastrowid
+    conn.close()
+    return {"id": order_id}
+
+
+@app.patch("/api/orders/{order_id}")
+def update_order(order_id: int, data: OrderUpdate, user=Depends(current_user)):
+    """Обновить переданные поля заказа, разрешая редактирование только его владельцу."""
+    provided = data.model_fields_set
+    editable = provided - {"archived"}
+    conn = db()
+    order = conn.execute("SELECT * FROM orders WHERE id=?", (order_id,)).fetchone()
+    if not order:
+        conn.close()
+        raise HTTPException(404, "Заказ не найден")
+    if editable and order["owner_id"] != user["id"]:
+        conn.close()
+        raise HTTPException(403, "Редактировать можно только свои заказы")
+    fields = {}
+    if "item_name" in provided:
+        item_name = (data.item_name or "").strip()
+        if not item_name:
+            conn.close()
+            raise HTTPException(400, "Укажите название предмета")
+        fields["item_name"] = item_name
+    if "inventory_item_id" in provided:
+        item_id = data.inventory_item_id
+        if item_id is not None:
+            item = conn.execute("SELECT id,name FROM inventory WHERE id=?", (item_id,)).fetchone()
+            if not item:
+                conn.close()
+                raise HTTPException(404, "Предмет склада не найден")
+            fields["item_name"] = item["name"]
+        fields["inventory_item_id"] = item_id
+    if "quantity" in provided:
+        if data.quantity is None or data.quantity <= 0:
+            conn.close()
+            raise HTTPException(400, "Количество должно быть больше нуля")
+        fields["quantity"] = data.quantity
+    if "needed_by" in provided:
+        fields["needed_by"] = data.needed_by
+    if "links" in provided:
+        fields["links"] = (data.links or "").strip()
+    if "archived" in provided and data.archived is not None:
+        fields["archived"] = int(data.archived)
+    if not fields:
+        conn.close()
+        raise HTTPException(400, "Нет полей для обновления")
+    fields["updated_at"] = datetime.now().isoformat()
+    assignments = ",".join(f"{key}=?" for key in fields)
+    conn.execute(f"UPDATE orders SET {assignments} WHERE id=?", [*fields.values(), order_id])
+    conn.commit()
+    conn.close()
+    return {"ok": True}
+
+
+@app.delete("/api/orders/{order_id}")
+def delete_order(order_id: int, user=Depends(current_user)):
+    conn = db()
+    order = conn.execute("SELECT owner_id FROM orders WHERE id=?", (order_id,)).fetchone()
+    if not order:
+        conn.close()
+        raise HTTPException(404, "Заказ не найден")
+    if order["owner_id"] != user["id"]:
+        conn.close()
+        raise HTTPException(403, "Удалять можно только свои заказы")
+    conn.execute("DELETE FROM orders WHERE id=?", (order_id,))
+    conn.commit()
+    conn.close()
+    return {"ok": True}
+
+
+@app.post("/api/orders/{order_id}/receive")
+def receive_order(order_id: int, data: OrderReceive, user=Depends(current_user)):
+    """Атомарно принять заказ: увеличить остаток или создать товар и отправить заказ в архив."""
+    if data.quantity <= 0:
+        raise HTTPException(400, "Количество должно быть больше нуля")
+    conn = db()
+    conn.execute("BEGIN IMMEDIATE")
+    order = conn.execute("SELECT * FROM orders WHERE id=?", (order_id,)).fetchone()
+    if not order:
+        conn.rollback()
+        conn.close()
+        raise HTTPException(404, "Заказ не найден")
+    if order["archived"]:
+        conn.rollback()
+        conn.close()
+        raise HTTPException(409, "Заказ уже находится в архиве")
+    item = None
+    if order["inventory_item_id"] is not None:
+        item = conn.execute("SELECT id FROM inventory WHERE id=?", (order["inventory_item_id"],)).fetchone()
+    if item is None:
+        item = conn.execute("SELECT id FROM inventory WHERE lower(name)=lower(?) ORDER BY id LIMIT 1",
+                            (order["item_name"],)).fetchone()
+    if item:
+        # Сначала используем явную связь с товаром, затем ищем одноимённый товар без учёта регистра.
+        conn.execute("UPDATE inventory SET quantity=quantity+?,updated_at=? WHERE id=?",
+                     (data.quantity, datetime.now().isoformat(), item["id"]))
+        item_id = item["id"]
+    else:
+        category = (data.category or "").strip()
+        if not category:
+            conn.rollback()
+            conn.close()
+            raise HTTPException(400, "Выберите категорию для нового предмета")
+        cur = conn.execute(
+            """INSERT INTO inventory(name,category,quantity,location,unit,updated_at)
+               VALUES(?,?,?,?,?,?)""",
+            (order["item_name"], category, data.quantity, (data.location or "").strip(),
+             (data.unit or "шт.").strip() or "шт.", datetime.now().isoformat()),
+        )
+        item_id = cur.lastrowid
+    conn.execute("UPDATE orders SET archived=1,updated_at=? WHERE id=?",
+                 (datetime.now().isoformat(), order_id))
+    conn.commit()
+    conn.close()
+    return {"ok": True, "inventory_item_id": item_id}
+
+
+# Складские позиции и справочники категорий/мест используются также формой приёмки заказа.
 @app.get("/api/inventory")
 def inventory(user=Depends(current_user)):
     conn = db()
@@ -422,10 +701,11 @@ def delete_inventory(item_id: int, user=Depends(current_user)):
     return {"ok": True}
 
 
+# Учёт смен и расчёт начислений; ставка возвращается вместе с каждой записью.
 @app.get("/api/time")
 def get_time(start: Optional[str] = None, end: Optional[str] = None, user_id: Optional[int] = None, user=Depends(current_user)):
     conn = db()
-    query = "SELECT t.*, u.name user_name FROM time_entries t JOIN users u ON u.id=t.user_id WHERE 1=1"
+    query = "SELECT t.*, u.name user_name, u.hourly_rate FROM time_entries t JOIN users u ON u.id=t.user_id WHERE 1=1"
     params = []
     if user["role"] != "admin":
         query += " AND t.user_id=?"
@@ -503,6 +783,7 @@ def delete_time(entry_id: int, user=Depends(current_user)):
     return {"ok": True}
 
 
+# Категории и места — справочники склада; перед удалением проверяется, что они не используются товарами.
 @app.get("/api/categories")
 def get_categories(user=Depends(current_user)):
     conn = db()
@@ -631,6 +912,7 @@ def delete_location(location_id: int, user=Depends(current_user)):
     return {"ok": True}
 
 
+# Настройки и уведомления принадлежат конкретному пользователю и не читаются другими учётными записями.
 @app.get("/api/preferences")
 def get_preferences(user=Depends(current_user)):
     conn = db()
@@ -686,10 +968,12 @@ FILE_LIMIT = 15 * 1024 * 1024 * 1024
 
 
 def user_storage_used(conn, uid):
+    """Вернуть сумму размеров файлов пользователя для проверки квоты 15 ГБ."""
     row = conn.execute("SELECT COALESCE(SUM(size),0) AS total FROM user_files WHERE user_id=?", (uid,)).fetchone()
     return row["total"]
 
 
+# Метаданные файлов хранятся в SQLite, сами файлы — на диске; владельцу доступны операции изменения.
 @app.get("/api/files")
 def list_files(owner_id: Optional[int] = None, folder_id: Optional[int] = None, user=Depends(current_user)):
     conn = db()
@@ -753,6 +1037,7 @@ def delete_file_folder(folder_id: int, user=Depends(current_user)):
 
 @app.post("/api/files/upload")
 async def upload_file(upload: UploadFile = File(...), folder_id: Optional[int] = None, user=Depends(current_user)):
+    """Передавать файл на диск частями, чтобы контролировать квоту и не держать файл целиком в памяти."""
     conn = db()
     used = user_storage_used(conn, user["id"])
     if folder_id:
@@ -845,6 +1130,7 @@ def rename_file(file_id: int, data: dict, user=Depends(current_user)):
     return {"ok": True}
 
 
+# Сводная статистика для главного экрана; подробные операции выполняются в профильных разделах.
 @app.get("/api/stats")
 def stats(user=Depends(current_user)):
     conn = db()
